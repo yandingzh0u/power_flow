@@ -25,9 +25,12 @@ python start_api.py
 
 ## 当前数据范围
 
-现有示范数据位于 `raw_dataset/extracted/`。在网页中上传文件夹后可选择 13 点（2,145 母线）和 20 点（2,146 母线）断面，两份 DAT 各含 6 个独立微网子系统。另可上传 [F-1 十万节点合成算例](doc/F-1十万节点合成算例.md)，用于模型解析、分区和潮流对照测试。
+仓库仅保留以下三套核心潮流算例：
+1. **石家庄 13 点断面**：`raw_dataset/extracted/13点sim2合并anony.dat`（2,145 母线，含 6 个微网）
+2. **石家庄 20 点断面**：`raw_dataset/extracted/20点sim2合并anony.dat`（2,146 母线，含 6 个微网）
+3. **F-1 十万节点算例**：`data/f1/F1_220kV_400V_100k.dat` 及可直接网页上传的压缩包 `data/f1/F1_220kV_400V_100k.zip`（101,632 母线，220 kV–400 V，含 64 个微网与 592 个低压台区，详见 [F-1 十万节点合成算例](doc/F-1十万节点合成算例.md)）。
 
-`data/synthetic/` 仅保留五区域的历史构造实验。旧十万节点复制环网文件已移除；历史合成实验不用于真实大电网验收。
+在网页中点击“选择数据文件夹”上传 `raw_dataset/extracted/`，或点击“上传压缩包”上传 `data/f1/F1_220kV_400V_100k.zip` 即可运行。
 
 ## 输入与计算含义
 
@@ -56,18 +59,18 @@ python start_api.py
 ## 目录
 
 ```text
-gmss/                  DAT 解析、求解、分区、展示数据、任务与 HTTP 服务
-raw_dataset/extracted/ 当前 DAT / XLS（DAT 已包含微网）
-data/demo_area/         电气图布局坐标
-data/synthetic/         历史复制实验归档，不作为网页计算入口
-web_sjz/               HTML / CSS / JS、历史离线快照工具
-tools/                 命令行结果导出
-tests/                 解析、算法、物理一致性及接口回归测试
-doc/                   原 Word / PDF / WPS、报告附件、清理记录
-runtime/               新计算结果、日志、上传数据（不纳入 Git）
+gmss/                  DAT 解析、并行 Schur 潮流求解、加权分区、拓扑布局、任务与 HTTP 服务
+raw_dataset/extracted/ 石家庄 13 点 / 20 点原数据集（含微网及配套 XLS）
+data/f1/               F-1 十万节点算例（.dat 与网页上传用 .zip）
+data/demo_area/        石家庄示范区电气图布局坐标
+data/microgrid/        微网默认参数模板
+data/backups/          石家庄微网写入前原始 DAT 回归测试基线
+web_sjz/               前端页面（HTML / CSS / JS）
+tools/                 命令行求解、基准测试、十万节点生成与验收脚本
+tests/                 解析、算法、物理一致性及接口回归测试（59 项）
+doc/                   核心技术说明与原始文件校验清单
+runtime/               运行时上传与结果目录（不纳入 Git，按需自动生成）
 ```
-
-历史快照生成工具 `web_sjz/build_data.py` 仅用于离线检查；网页启动不再读取 `data.js`。
 
 导出当前断面的 CSV / JSON：
 
@@ -75,7 +78,7 @@ runtime/               新计算结果、日志、上传数据（不纳入 Git�
 python tools/run_raw_dat_powerflow.py --algorithm nr
 ```
 
-默认按进程 CPU 亲和性识别可用逻辑 CPU，本机 24 个，无固定 8 线程封顶。可以设置 `GMSS_WORKERS=4` 限制并发，`GMSS_PARTITION_TARGET=128` 固定候选粒度。分区数量与线程数量独立，结构成本估计不等于已证明全局最优。首次安装后 Numba 编译会额外耗时，编译缓存不是潮流结果缓存。
+默认按进程 CPU 亲和性自动适配可用逻辑核（4 核笔记本与 24 核工作站动态选择最优并发线程数），也可通过 `GMSS_WORKERS=4` 显式指定线程数，`GMSS_PARTITION_TARGET=256` 固定分区粒度。首次安装后 Numba 编译会额外耗时，编译缓存不是潮流结果缓存。
 
 符号消元采用原生内核，并对已经分离的内部子图统一排序，减少逐区 Python／SciPy 操作。进程内有界缓存只保存分区及消元结构索引：分区复用核对连接、节点类型、电气权重及候选配置，消元复用核对实际稀疏模式与分区归属；每次均重新读 DAT、组装数值矩阵并从平坦 PQ 初值求解。日志和运行记录分别显示首次构造／结构复用、准备及迭代耗时。原始数据性能验收见[性能核查报告](doc/原始数据分区性能核查.md)。
 
@@ -95,9 +98,3 @@ HTTP 并发压测：服务启动后运行 `python tools/stress_http.py --jobs 4 
 - `GET /api/runs/{id}/trace`：下载完整结构化事件，含逐区指标、边界 P/Q、节点迭代状态及真实阶段顺序；大模型状态采用无损 Float64 Base64 编码。
 
 每个任务在 `runtime/runs/{id}/` 保存结果和事件日志。过载不会被当作数值不收敛，成功也不会被解释为所有设备都满足限额。
-
-## 清理与恢复
-
-无关算例、旧缓存、PPT、ZIP、图片及无用脚本已移入系统回收站，未永久删除。逐项原路径、回收站路径与资料迁移位置见 `doc/repository_cleanup.json`。`.git` 与原有 IDE / 工作区配置保留。
-
-历史报告原文归档到 `doc/`，当时的结果与性能数据对应各自记录的模型设置。当前规则以本文件及《T 卡 100 MVA 建模设置》为准，不把历史 489% 与当前换算工况混用。

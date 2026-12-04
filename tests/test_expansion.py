@@ -68,32 +68,34 @@ class ExpansionTests(unittest.TestCase):
                     build_expansion(source, target, copies, connection)
 
     def test_ten_thousand_bus_cases_converge_and_exchange_power(self):
-        for hour, count in (('13', 10605), ('20', 10610)):
-            source = ROOT / f'data/synthetic/sjz_{hour}_x5_ring.dat'
-            reference = None
-            for algorithm in ('nr', 'damped-nr', 'bpa-style', 'partitioned-nr'):
-                with self.subTest(hour=hour, algorithm=algorithm):
-                    result = run_case(source, algorithm)
-                    scene, run = result['scenario'], result['run']
-                    self.assertTrue(run['converged'])
-                    self.assertTrue(run['source_unchanged'])
-                    self.assertLess(run['residual_mva'], 1e-4)
-                    self.assertEqual(scene['bus_count'], count)
-                    self.assertEqual(len(scene['areas']), 5)
-                    self.assertEqual(len(scene['partitions']),run['partitioning']['partition_count'])
-                    self.assertGreaterEqual(len(scene['partitions']),run['partitioning']['distribution_components'])
-                    self.assertEqual(run['partition_failed'], 0)
-                    self.assertEqual(len(scene['microgrids']), 0)
-                    self.assertEqual(set(result['layout']), {str(b['id']) for b in scene['buses']})
-                    ties = [e for e in scene['lines'] if e['is_intertie']]
-                    self.assertEqual(len(ties), 5)
-                    self.assertTrue(all(abs(e['p']) > 1 for e in ties))
-                    self.assertGreater(max(e['loading'] for e in scene['trafos']), 100)
-                    values = np.array([[b['vm'], b['va']] for b in scene['buses']])
-                    if reference is None:
-                        reference = values
-                    else:
-                        np.testing.assert_allclose(values, reference, atol=1e-6)
+        with tempfile.TemporaryDirectory() as directory:
+            for hour, count in (('13', 10605), ('20', 10610)):
+                source = Path(directory) / f'sjz_{hour}_x5_ring.dat'
+                build_expansion(original_dat(hour), source, copies=5, connection='ring')
+                reference = None
+                for algorithm in ('nr', 'damped-nr', 'bpa-style', 'partitioned-nr'):
+                    with self.subTest(hour=hour, algorithm=algorithm):
+                        result = run_case(source, algorithm)
+                        scene, run = result['scenario'], result['run']
+                        self.assertTrue(run['converged'])
+                        self.assertTrue(run['source_unchanged'])
+                        self.assertLess(run['residual_mva'], 1e-4)
+                        self.assertEqual(scene['bus_count'], count)
+                        self.assertEqual(len(scene['areas']), 5)
+                        self.assertEqual(len(scene['partitions']),run['partitioning']['partition_count'])
+                        self.assertGreaterEqual(len(scene['partitions']),run['partitioning']['distribution_components'])
+                        self.assertEqual(run['partition_failed'], 0)
+                        self.assertEqual(len(scene['microgrids']), 0)
+                        self.assertEqual(set(result['layout']), {str(b['id']) for b in scene['buses']})
+                        ties = [e for e in scene['lines'] if e['is_intertie']]
+                        self.assertEqual(len(ties), 5)
+                        self.assertTrue(all(abs(e['p']) > 1 for e in ties))
+                        self.assertGreater(max(e['loading'] for e in scene['trafos']), 100)
+                        values = np.array([[b['vm'], b['va']] for b in scene['buses']])
+                        if reference is None:
+                            reference = values
+                        else:
+                            np.testing.assert_allclose(values, reference, atol=1e-6)
 
 if __name__ == '__main__':
     unittest.main()
