@@ -223,8 +223,9 @@ function renderAnalysis(){
   const partitioning=r?.partitioning||state.scene.partitioning;
   const method=$('partitionMethod');method.replaceChildren();
   if(partitioning){
-    traceText(method,'div',`加权 METIS：${partitioning.distribution_components} 个连通块 → ${partitioning.distribution_partition_count??partitioning.partition_count} 个配网域 + ${partitioning.microgrid_partition_count||0} 个独立微网域；每区 ${partitioning.size_min}～${partitioning.size_max} 节点，中位 ${partitioning.size_median}。CPU 可用 ${partitioning.available_cpus}。分区为电气计算域，不代表供电公司行政分区。`);
-    traceText(method,'div','边权：归一化串联导纳的平方根；点权：交流未知量数 × (连接度 + 1)²。保持连通性；小分区成批调度。');
+    const cvTxt=partitioning.dist_size_cv!=null?`（配网域 ${partitioning.dist_size_min}～${partitioning.dist_size_max}，中位 ${partitioning.dist_size_median}，变异系数 CV=${fmt(partitioning.dist_size_cv,3)}）`:'';
+    traceText(method,'div',`BTC-MEP-FM 混合分区：${partitioning.distribution_components} 个连通块 → ${partitioning.distribution_partition_count??partitioning.partition_count} 个配网域 + ${partitioning.microgrid_partition_count||0} 个独立微网域${cvTxt}。CPU 可用 ${partitioning.available_cpus}。分区为电气计算域，不代表供电公司行政分区。`);
+    traceText(method,'div','策略：辐射树采用精确电气加权底部剥离与均衡二分（理论最小割边 k-1）；环网采用 2-Core 树枝收缩 + 多级加权 METIS（ufactor/minconn）+ 连通边界 FM 均衡精炼。');
     for(const c of partitioning.candidates){const n=traceText(method,'span',`粒度 ${c.target_size}：${c.partition_count} 区 / ${c.interface_unknowns} 边界未知量 / 预计负载比 ${fmt(c.estimated_schedule_imbalance,3)} / 成本估计 ${fmt(c.estimated_cost,0)}${c.target_size===partitioning.target_size?' ✓':''}`,'candidate');if(c.target_size===partitioning.target_size)n.style.color='#247cae';}
     traceText(method,'div',`结构估计用于选型；分区准备 ${fmt(partitioning.elapsed_ms,2)} ms，实测时间见运行记录。`);
   }else method.textContent=state.dataset?'现场运行后显示加权分区依据和候选评价。':'请先上传原始数据文件夹或压缩包。';
