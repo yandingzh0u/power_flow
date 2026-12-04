@@ -2,13 +2,13 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>石家庄 · 主配微潮流计算</title>
+  <title>主配微系统潮流仿真软件</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css?v=__ASSET_VERSION__">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-icon">ϟ</span><div><h1>石家庄电网潮流计算</h1><p>T 卡阻抗：100 MVA 假设 · L 卡：文件系统基准</p></div></div>
+  <div class="brand"><span class="brand-icon">ϟ</span><div><h1>主配微系统潮流仿真软件</h1><p>T 卡阻抗：100 MVA 假设 · L 卡：文件系统基准</p></div></div>
   <div class="connection"><i id="connectionDot"></i><span id="connectionText">正在加载页面脚本</span></div>
 </header>
 <main>
@@ -66,12 +66,17 @@
   </section>
   <section id="view-analysis" class="view">
     <div class="analysis-top"><article class="panel"><div class="panel-head"><h2>本次运行记录</h2><span id="runRecordTag" class="badge">等待上传</span></div><div id="runRecord" class="record-grid"></div></article><article class="panel"><div class="panel-head"><h2>负载率统计</h2></div><div id="loadingDistribution" class="distribution-bars"></div><p class="note">电流负载率采用两侧电流与额定电流之比的最大值。数值收敛与设备是否越限分别报告。</p></article></div>
+    <article class="panel"><div class="panel-head"><div><h2>模型解析与各电压等级设备统计</h2></div><div class="panel-actions"><button id="exportVoltageCsv" class="text-button" disabled>导出设备统计 CSV ↗</button></div></div><div id="f1SummaryStrip" class="f1-strip"></div><div class="table-scroll"><table><thead><tr><th>电压等级 (kV)</th><th>母线数</th><th>母线占比</th><th>线路数</th><th>变压器数（高压侧 / 接入）</th><th>主网母线</th><th>配网母线</th><th>微网母线</th></tr></thead><tbody id="voltageLevelTable"></tbody></table></div><div id="trafoPairChips" class="trafo-pairs"></div></article>
+    <div class="boundary-grid">
+      <article class="panel"><div class="panel-head"><h2>边界节点清单</h2><div class="table-head-tools"><input id="boundaryNodeSearch" placeholder="搜索母线 / 分区 / 电压" aria-label="搜索边界节点"><button id="exportBoundaryNodesCsv" class="text-button" disabled>导出边界节点 CSV ↗</button></div></div><div class="table-scroll"><table><thead><tr><th>母线 / ID</th><th>电压 kV</th><th>类型</th><th>所属计算域</th><th>相邻计算域</th><th>联络支路数</th><th>电压 pu</th><th>相角 °</th></tr></thead><tbody id="boundaryNodeTable"></tbody></table></div><div class="table-pager"><span id="boundaryNodePageInfo"></span><div><button id="boundaryNodePrev" class="button secondary">上一页</button><button id="boundaryNodeNext" class="button secondary">下一页</button></div></div></article>
+      <article class="panel"><div class="panel-head"><h2>跨区联络支路清单</h2><div class="table-head-tools"><select id="boundaryTieType" aria-label="筛选联络类别"><option value="all">全部联络</option><option value="main-dist">主配联络</option><option value="dist-dist">配网域间</option><option value="dist-mg">配微联络</option></select><input id="boundaryTieSearch" placeholder="搜索支路 / 端点 / 分区" aria-label="搜索联络支路"><button id="exportBoundaryTiesCsv" class="text-button" disabled>导出联络支路 CSV ↗</button></div></div><div class="table-scroll"><table><thead><tr><th>类型</th><th>支路名称</th><th>端点母线</th><th>跨区连接</th><th>联络类别</th><th>P / MW</th><th>Q / Mvar</th><th>电流负载率</th></tr></thead><tbody id="boundaryTieTable"></tbody></table></div><div class="table-pager"><span id="boundaryTiePageInfo"></span><div><button id="boundaryTiePrev" class="button secondary">上一页</button><button id="boundaryTieNext" class="button secondary">下一页</button></div></div></article>
+    </div>
     <div class="analysis-charts"><article class="panel chart-panel"><div class="panel-head"><h2>迭代残差变化</h2><span class="hint">每轮最大不平衡 · MVA</span></div><div id="residualChart" class="chart" role="img" aria-label="迭代残差折线图"></div></article><article class="panel chart-panel"><div class="panel-head"><h2>设备负载率排行</h2><span class="hint">电流负载率 · 前 10 项</span></div><div id="loadingChart" class="chart" role="img" aria-label="设备负载率柱状图"></div></article></div>
     <article class="panel"><div class="panel-head"><h2>线路与变压器结果</h2><input id="elementSearch" placeholder="搜索元件名称或端点" aria-label="搜索结果"></div><div class="table-scroll"><table><thead><tr><th>类型</th><th>元件 / 输入行号</th><th>端点</th><th>额定容量 MVA</th><th>P / MW</th><th>Q / Mvar</th><th>电流负载率</th></tr></thead><tbody id="elementTable"></tbody></table></div><div class="table-pager"><span id="elementPageInfo"></span><div><button id="elementPrev" class="button secondary">上一页</button><button id="elementNext" class="button secondary">下一页</button></div></div></article>
     <article class="panel"><div class="panel-head"><h2>微网子系统与 PCC 交换</h2><span class="hint">购电 / 无功正值：配网 → 微网</span></div><div class="table-scroll"><table><thead><tr><th>子系统 / PCC</th><th>内部节点</th><th>配网计算域</th><th>PCC 电压 pu</th><th>购电 MW</th><th>无功 Mvar</th><th>含接入变压器损耗 MW</th><th>内部最低电压 pu</th><th>方程残差 MVA</th></tr></thead><tbody id="microgridTable"></tbody></table></div></article>
-    <article class="panel"><div class="panel-head"><h2>配网 / 微网计算域求解结果</h2><span id="partitionExplain" class="hint">各分区并行消元 → 交流边界方程协调 → 电压修正回传</span></div><div id="partitionMethod" class="partition-method"></div><div class="table-scroll"><table><thead><tr><th>分区</th><th>分区节点</th><th>自身边界 / 邻区节点</th><th>状态</th><th>方程残差 MVA</th><th>协调轮数</th><th>求解模式</th></tr></thead><tbody id="partitionTable"></tbody></table></div><div class="table-pager"><span id="partitionPageInfo"></span><div><button id="partitionPrev" class="button secondary">上一页</button><button id="partitionNext" class="button secondary">下一页</button></div></div></article>
+    <article class="panel"><div class="panel-head"><h2>配网 / 微网计算域求解结果</h2><div class="table-head-tools"><span id="partitionExplain" class="hint">各分区并行消元 → 交流边界方程协调 → 电压修正回传</span><button id="exportPartitionCsv" class="text-button" disabled>导出分区节点归属 CSV ↗</button></div></div><div id="partitionMethod" class="partition-method"></div><div class="table-scroll"><table><thead><tr><th>分区</th><th>分区节点</th><th>自身边界 / 邻区节点</th><th>状态</th><th>方程残差 MVA</th><th>协调轮数</th><th>求解模式</th></tr></thead><tbody id="partitionTable"></tbody></table></div><div class="table-pager"><span id="partitionPageInfo"></span><div><button id="partitionPrev" class="button secondary">上一页</button><button id="partitionNext" class="button secondary">下一页</button></div></div></article>
   </section>
-  <footer class="page-footer"><span>石家庄 · 潮流分析</span><span>DAT 设备直接读取 / 可追溯运行记录</span></footer>
+  <footer class="page-footer"><span>主配微系统潮流仿真软件</span><span>DAT 设备直接读取 / 可追溯运行记录</span></footer>
 </main>
 <dialog id="timingDialog" class="dataset-dialog timing-dialog" aria-labelledby="timingTitle"><div class="panel-head"><h2 id="timingTitle">本次用时明细</h2><button id="closeTiming" class="button secondary">关闭</button></div><div class="dataset-dialog-body">
   <div class="timing-total">页面总用时 <strong id="timingTotal">—</strong></div>

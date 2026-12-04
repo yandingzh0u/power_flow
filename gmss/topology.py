@@ -480,6 +480,60 @@ def topology(model, parts, label, result=None, use_saved_layout=True, prepared_l
         pt = layout.get(str(cl['lv_root_bus']))
         if pt is not None:
             cl['center'] = pt
+    # Per-voltage-level device counts & transformer voltage pairs (Table F-1 ZPW-PF-FQ-001)
+    vl_map = {}
+    for b in buses:
+        kv = round(float(b['kv']), 4)
+        rec = vl_map.get(kv)
+        if rec is None:
+            rec = {'kv': kv, 'bus_count': 0, 'line_count': 0, 'trafo_hv_count': 0,
+                   'trafo_connected_count': 0, 'main_buses': 0, 'dist_buses': 0, 'mg_buses': 0}
+            vl_map[kv] = rec
+        rec['bus_count'] += 1
+        if b['layer'] == 'main':
+            rec['main_buses'] += 1
+        elif b['layer'] == 'microgrid':
+            rec['mg_buses'] += 1
+        else:
+            rec['dist_buses'] += 1
+    for e in lines:
+        kv = round(float(busmap[e['from']]['kv']), 4)
+        if kv in vl_map:
+            vl_map[kv]['line_count'] += 1
+    trafo_pairs = defaultdict(int)
+    for e in trafos:
+        hv_kv = round(float(e['hv_kv']), 4)
+        lv_kv = round(float(e['lv_kv']), 4)
+        hi_kv, lo_kv = (hv_kv, lv_kv) if hv_kv >= lv_kv else (lv_kv, hv_kv)
+        trafo_pairs[(hi_kv, lo_kv)] += 1
+        if hi_kv in vl_map:
+            vl_map[hi_kv]['trafo_hv_count'] += 1
+            vl_map[hi_kv]['trafo_connected_count'] += 1
+        if lo_kv in vl_map and lo_kv != hi_kv:
+            vl_map[lo_kv]['trafo_connected_count'] += 1
+    total_bus_n = max(1, len(buses))
+    voltage_levels = []
+    for kv in sorted(vl_map, reverse=True):
+        rec = vl_map[kv]
+        rec['bus_ratio_pct'] = round(rec['bus_count'] * 100.0 / total_bus_n, 4)
+        voltage_levels.append(rec)
+    transformer_voltage_pairs = [
+        {'hv_kv': hi, 'lv_kv': lo, 'pair': f'{hi:g} / {lo:g} kV', 'count': cnt}
+        for (hi, lo), cnt in sorted(trafo_pairs.items(), key=lambda x: (-x[0][0], -x[0][1]))
+    ]
+    main_dist_ties = dist_dist_ties = dist_mg_ties = 0
+    for e in lines + trafos:
+        pa, pb = membership.get(e['from']), membership.get(e['to'])
+        if pa != pb:
+            la, lb = e['from_layer'], e['to_layer']
+            if 'microgrid' in (la, lb):
+                dist_mg_ties += 1
+            elif pa is None or pb is None:
+                main_dist_ties += 1
+            else:
+                dist_dist_ties += 1
+    boundary_endpoint_count = sum(bool(b['interface_ids']) for b in buses)
+
     serial_parts = [{k: v for k, v in p.items() if k not in ('internal', 'boundary')} for p in parts]
     finite_vm = [p['max_vm_delta_vs_full_pu'] for p in parts if p.get('max_vm_delta_vs_full_pu') is not None]
     finite_va = [p['max_va_delta_vs_full_deg'] for p in parts if p.get('max_va_delta_vs_full_deg') is not None]
@@ -488,6 +542,7 @@ def topology(model, parts, label, result=None, use_saved_layout=True, prepared_l
                 'load_mw': sum(b['load_mw'] for b in buses), 'sgen_mw': sum(b['sgen_mw'] for b in buses),
                 'buses': buses, 'lines': lines, 'trafos': trafos, 'microgrids': microgrids,
                 'lv_clusters': lv_clusters, 'partitions': serial_parts,
+                'voltage_levels': voltage_levels, 'transformer_voltage_pairs': transformer_voltage_pairs,
                 'layers': {'main_bus_count': sum(b['layer']=='main' for b in buses),
                            'distribution_bus_count': sum(b['layer']=='distribution' for b in buses),
                            'mv_bus_count': sum(b['voltage_tier']=='mv' for b in buses),
@@ -499,8 +554,14 @@ def topology(model, parts, label, result=None, use_saved_layout=True, prepared_l
                 'summary': {'parts': len(parts), 'converged': sum(p['converged'] is True for p in parts),
                             'distribution_parts': sum(p.get('subsystem_type') != 'microgrid' for p in parts),
                             'microgrid_parts': len(microgrids),
-                            'boundary_buses': len(boundaries), 'cut_edges': sum(e['is_cut_edge'] for e in lines),
+                            'boundary_buses': len(boundaries),
+                            'boundary_endpoint_buses': boundary_endpoint_count,
+                            'cut_edges': sum(e['is_cut_edge'] for e in lines),
                             'boundary_trafos': sum(t['is_interface'] for t in trafos),
+                            'total_boundary_ties': main_dist_ties + dist_dist_ties + dist_mg_ties,
+                            'main_dist_ties': main_dist_ties,
+                            'dist_dist_ties': dist_dist_ties,
+                            'dist_mg_ties': dist_mg_ties,
                             'max_vm_error': max(finite_vm, default=None), 'max_va_error': max(finite_va, default=None)},
                 'result_status': 'computed' if result else 'waiting', 'coordinate_source': 'electrical_graph_layout',
                 'base_mva': model['base'], 'impedance_policy': model.get('impedance_policy'),
