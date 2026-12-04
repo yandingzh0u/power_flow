@@ -35,7 +35,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
     before = hashlib.sha256(source_bytes).hexdigest()
     source_size = len(source_bytes)
     known_layout = builtin or any(p.stat().st_size == source_size and hashlib.sha256(p.read_bytes()).hexdigest() == before
-                                  for p in (ROOT / 'raw_dataset/extracted').glob('*.dat'))
+                                  for p in (ROOT / 'datasets/shijiazhuang').glob('*.dat'))
     context = {}
     label = label or source.name
     expansion = read_expansion(source)

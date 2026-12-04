@@ -1,0 +1,25 @@
+{
+  "preserved_raw_sha256": {
+    "datasets/shijiazhuang/13点sim2合并anony.dat": "ae840c888ccac947ac76cd4a43d3fa4352495685690ee3467998c09ba0918e9c",
+    "datasets/shijiazhuang/20点sim2合并anony.dat": "f9712bf7c5e03185b77d8648f3ffc4c550ee383dca6df07003e17eff0c890dc5",
+    "datasets/shijiazhuang/示范区典型10kV馈线目录 - 脱密.xls": "3e8328e4a24d1451a368584a8eda145cb25cdc76b28aa4ccdf0afd45436b37c5",
+    "datasets/shijiazhuang/各10kV馈线/1反送程度分类/DD线.xls": "708185716ca959ef6cdeee318fdb7dff0228443e183226ceb7e51acb7a0f3f8a",
+    "datasets/shijiazhuang/各10kV馈线/7线路长度分类/NR  线.xls": "1d38d63b08e898757f0b26fb551b132094bb3cb6561c9bbdfe5d1d3bbf3ee700",
+    "datasets/shijiazhuang/各10kV馈线/7线路长度分类/JK  2线.xls": "76a98d80953acc8002c4744ffbf9125cf4feb248ba91210c356905a3147bd21c",
+    "datasets/shijiazhuang/各10kV馈线/7线路长度分类/ZF  线.xls": "315de2a90f1a08d6649b40d505ff837b4d22559d4240b0c8fe57a39fb3761f1a",
+    "datasets/shijiazhuang/各10kV馈线/2负载率分类/ZF  东线.xls": "44163ce2c71010a8bb9163874730cf3e1d4ce3677496ec3c0e76d86b68d814dd",
+    "datasets/shijiazhuang/各10kV馈线/2负载率分类/CW  线.xls": "da88b61c3aab4a8d609948be40608b5bd3bb893d062e5f71ace37aff5d7e6b75",
+    "datasets/shijiazhuang/各10kV馈线/5联络线数量分类/VG  线.xls": "75a9ec008cc41fab05e7cfb3b92cccb87eb6cfea3c3c7556f90e868702f3a2e5",
+    "datasets/shijiazhuang/各10kV馈线/5联络线数量分类/YE  村线.xls": "e49d0e41fad0cf543931eca53d15d77f1d172c64507cba58d7a669ea64a0863b",
+    "datasets/shijiazhuang/各10kV馈线/5联络线数量分类/VH  线.xls": "a51572e8f295a917f0bcc58ec65d7106d3ae32e0698d76b2cdea6b5b8a534c6f",
+    "datasets/shijiazhuang/各10kV馈线/5联络线数量分类/EA  线.xls": "cff239bde5c5d14db2245487f6c78b7d03d91a0e906092885c0b69f639e54abf",
+    "datasets/shijiazhuang/各10kV馈线/4馈线所带用户性质分类/KQ线.xls": "33830e046af3af2fe00a961db63513c095910fa644c9dd898fe53c922d8baacb",
+    "datasets/shijiazhuang/各10kV馈线/4馈线所带用户性质分类/QL  大学线.xls": "0e181f69b835368276bce32385a89275b08a89a7e9b3bb1fe0e6dea22904be47",
+    "datasets/shijiazhuang/各10kV馈线/4馈线所带用户性质分类/NV  院1线.xls": "790f10edacbd0a087f6dbaad56f2a573fc0ce0cf0a8f9e933690768945e20e27",
+    "datasets/shijiazhuang/各10kV馈线/6线路类型分类/IB  路南线.xls": "ab19571ae3221d392d528dee8a1cd0e0cf08d651ecab2e7074b8861954131d10",
+    "datasets/shijiazhuang/各10kV馈线/6线路类型分类/GA  熙湖线.xls": "6d3428b73166eb2c9d1d6b1ec89caa1c5549a4d0c280235f25e29c01290c6755",
+    "datasets/shijiazhuang/各10kV馈线/3馈线变压器容量分类/XR  线.xls": "4209a134e1c9bc08f5f166a355bbfaad9b18b83a2ae9b39c0e09e68aaa6281e2",
+    "datasets/shijiazhuang/各10kV馈线/3馈线变压器容量分类/GK  线.xls": "2a1405b727611b8ffff10a620b74be4b82691b1ffba117383555ae94bef0d9bf",
+    "datasets/shijiazhuang/各10kV馈线/3馈线变压器容量分类/YW  厂线.xls": "749828cb2534f852d109ea453f00bb4f74993ab6ff622f4fd8b76c1652a59b2d"
+  }
+}

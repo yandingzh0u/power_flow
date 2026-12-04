@@ -45,7 +45,7 @@ class HttpTests(unittest.TestCase):
             return [json.loads(line[6:]) for line in response if line.startswith(b'data: ')]
 
     def upload_original(self, hour='13'):
-        source = ROOT / f'raw_dataset/extracted/{hour}点sim2合并anony.dat'
+        source = ROOT / f'datasets/shijiazhuang/{hour}点sim2合并anony.dat'
         return self.request('/api/datasets/import', {'files': [{
             'path': f'original/{source.name}',
             'content': base64.b64encode(source.read_bytes()).decode(),
@@ -59,7 +59,7 @@ class HttpTests(unittest.TestCase):
         return self.request('/api/runs', payload)
 
     def test_one_folder_registers_one_dataset_with_two_times_and_all_reference_files(self):
-        folder = ROOT / 'raw_dataset/extracted'
+        folder = ROOT / 'datasets/shijiazhuang'
         sources = [p for p in sorted(folder.rglob('*')) if p.is_file()]
         before = {d['id'] for d in self.request('/api/datasets')['datasets']}
         response = self.request('/api/datasets/import', {'files': [
@@ -67,7 +67,7 @@ class HttpTests(unittest.TestCase):
              'content': base64.b64encode(p.read_bytes()).decode()} for p in sources]})
         self.assertEqual(set(response), {'dataset'})
         dataset = response['dataset']
-        self.assertEqual(dataset['label'], 'extracted')
+        self.assertEqual(dataset['label'], 'shijiazhuang')
         self.assertNotIn('bus_count', dataset)
         self.assertEqual([(s['label'],s['bus_count']) for s in dataset['snapshots']], [('13:00',2145),('20:00',2146)])
         self.assertTrue(all(s['model_parse_ms'] > 0 for s in dataset['snapshots']))
@@ -105,7 +105,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(error.exception.code,400)
 
     def test_archive_import_preserves_dataset_and_can_run(self):
-        folder = ROOT/'raw_dataset/extracted'
+        folder = ROOT/'datasets/shijiazhuang'
         sources = sorted(p for p in folder.rglob('*') if p.is_file())
         for suffix in ('.zip', '.tar.gz'):
             output = BytesIO()
@@ -192,7 +192,7 @@ class HttpTests(unittest.TestCase):
                 service.executor.shutdown(wait=True)
 
     def test_unlabelled_and_duplicate_times_remain_distinct_snapshots(self):
-        data=(ROOT/'raw_dataset/extracted/13点sim2合并anony.dat').read_bytes()
+        data=(ROOT/'datasets/shijiazhuang/13点sim2合并anony.dat').read_bytes()
         dataset=self.request('/api/datasets/import', {'files':[
             {'path':f'custom/{name}','content':base64.b64encode(data).decode()}
             for name in ('network.dat','13点-a.dat','13点-b.dat')]})['dataset']
@@ -202,7 +202,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(dataset['snapshots'][-1]['label'],'network.dat')
 
     def test_multi_root_and_partial_invalid_uploads_do_not_register_or_leave_files(self):
-        content=base64.b64encode((ROOT/'raw_dataset/extracted/13点sim2合并anony.dat').read_bytes()).decode()
+        content=base64.b64encode((ROOT/'datasets/shijiazhuang/13点sim2合并anony.dat').read_bytes()).decode()
         before=self.request('/api/datasets')['datasets']
         files_before=set(Path(self.directory.name).rglob('*.dat'))
         for files in ([{'path':'one/a.dat','content':content},{'path':'two/b.dat','content':content}],
@@ -355,7 +355,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('/api/datasets')['datasets'],datasets)
 
     def test_folder_upload_preserves_bytes_and_runs_20_point_case(self):
-        source=ROOT/'raw_dataset/extracted/20点sim2合并anony.dat';data=source.read_bytes()
+        source=ROOT/'datasets/shijiazhuang/20点sim2合并anony.dat';data=source.read_bytes()
         result=self.request('/api/datasets/import',{'files':[{'path':'my-folder/20.dat','content':base64.b64encode(data).decode()},
                                 {'path':'my-folder/feeder.xls','content':base64.b64encode(b'unchanged fixture').decode()}]})
         dataset=result['dataset'];snapshot=dataset['snapshots'][0]

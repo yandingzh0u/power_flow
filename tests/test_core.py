@@ -15,9 +15,9 @@ from original_fixtures import original_dat
 
 class CoreTests(unittest.TestCase):
     def test_original_dat_and_xls_bytes_match_cleanup_manifest(self):
-        manifest=json.loads((ROOT/'doc/repository_cleanup.json').read_text())
+        manifest=json.loads((ROOT/'tests/fixtures/raw_sha256.json').read_text())
         self.assertEqual(len(manifest['preserved_raw_sha256']),21)
-        migration=json.loads((ROOT/'data/backups/before_microgrid/manifest.json').read_text())
+        migration=json.loads((ROOT/'tests/fixtures/before_microgrid/manifest.json').read_text())
         changed={row['path']:row for row in migration['files']}
         for name,expected in manifest['preserved_raw_sha256'].items():
             source=ROOT/name
@@ -83,7 +83,7 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(),digest)
 
     def test_identical_imported_case_keeps_the_same_model_and_layout_ids(self):
-        source=ROOT/'raw_dataset/extracted/20点sim2合并anony.dat'
+        source=ROOT/'datasets/shijiazhuang/20点sim2合并anony.dat'
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'custom.dat';path.write_bytes(source.read_bytes())
             result=run_case(path,builtin=False)

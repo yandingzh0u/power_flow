@@ -49,7 +49,7 @@ class WeightedPartitionTests(unittest.TestCase):
 
     def test_iteration_boundary_powers_and_group_injections_match_final_equations(self):
         events=[]
-        result=run_case(ROOT/'raw_dataset/extracted/20点sim2合并anony.dat',
+        result=run_case(ROOT/'datasets/shijiazhuang/20点sim2合并anony.dat',
                         emit=lambda k,e:events.append((k,e)),builtin=True)
         last=[e for k,e in events if k=='iteration'][-1]
         flows={e['id']:e for e in result['scenario']['lines']+result['scenario']['trafos']}

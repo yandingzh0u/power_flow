@@ -10,7 +10,7 @@ from gmss.raw_solver import solve
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--raw-dir',type=Path,default=ROOT/'raw_dataset/extracted')
+    parser.add_argument('--raw-dir',type=Path,default=ROOT/'datasets/shijiazhuang')
     parser.add_argument('--algorithm',choices=('nr','damped-nr','bpa-style','partitioned-nr'),default='partitioned-nr')
     parser.add_argument('--output-dir',type=Path,default=ROOT/'runtime/exports')
     parser.add_argument('--transformer-base',choices=('100','system'),default='100',

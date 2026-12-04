@@ -56,7 +56,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--subscribers', type=int, default=2)
     parser.add_argument('--server-pid', type=int)
-    parser.add_argument('--folder', type=Path, default=Path(__file__).resolve().parents[1] / 'raw_dataset/extracted')
+    parser.add_argument('--folder', type=Path, default=Path(__file__).resolve().parents[1] / 'datasets/shijiazhuang')
     parser.add_argument('--output', type=Path, default=Path('runtime/benchmarks/original_http_stress.json'))
     args = parser.parse_args()
     if not 1 <= args.jobs <= 16 or not 1 <= args.subscribers <= 4:

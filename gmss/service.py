@@ -86,7 +86,7 @@ def normalize_datasets(records):
 class JobService:
     def __init__(self, runtime=None, raw_dir=None):
         self.runtime = Path(runtime or ROOT / 'runtime')
-        self.raw_dir = Path(raw_dir or ROOT / 'raw_dataset/extracted')
+        self.raw_dir = Path(raw_dir or ROOT / 'datasets/shijiazhuang')
         self.runtime.mkdir(parents=True, exist_ok=True)
         self.jobs = {}
         self.lock = threading.RLock()

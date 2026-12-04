@@ -436,7 +436,7 @@ def topology(model, parts, label, result=None, use_saved_layout=True, prepared_l
             for node in mg['internal_buses']:
                 busmap[node]['area_id'] = busmap[mg['pcc_bus']]['area_id']
     lv_clusters = _build_lv_clusters(buses, busmap, lines, trafos)
-    saved = ROOT / 'data/demo_area/layout.json'
+    saved = ROOT / 'gmss/assets/layout.json'
     if prepared_layout is not None:
         layout = prepared_layout
     elif expansion:

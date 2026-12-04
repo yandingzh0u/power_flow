@@ -60,7 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hours', nargs='+', choices=('13', '20'), default=['13', '20'])
     parser.add_argument('--repeats', type=int, default=5)
-    parser.add_argument('--folder', type=Path, default=ROOT / 'raw_dataset/extracted')
+    parser.add_argument('--folder', type=Path, default=ROOT / 'datasets/shijiazhuang')
     parser.add_argument('--pipeline', choices=('raw', 'page'), default='raw')
     parser.add_argument('--uncached-repeats', type=int, default=3,
                         help='Clear both structural caches before each call; compiled kernels remain loaded')

@@ -74,7 +74,7 @@ class BpaStyleSolverTests(unittest.TestCase):
             solve_bpa_style(100.0, buses, ybus, SolutionOptions())
 
     def test_unsupported_control_command_is_not_silently_ignored(self):
-        source = ROOT / "raw_dataset/extracted/20点sim2合并anony.dat"
+        source = ROOT / "datasets/shijiazhuang/20点sim2合并anony.dat"
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "unsupported.dat"
             path.write_bytes(source.read_bytes() + b"\n/LTC=OFF\\\n")

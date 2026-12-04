@@ -38,7 +38,7 @@ def build_expansion(source, destination, copies=5, connection='ring'):
         raise ValueError('复制份数必须为 2～99 的整数')
     if connection not in ('ring', 'chain') or (connection == 'ring' and copies < 3):
         raise ValueError('连接方式为 ring（至少 3 份）或 chain')
-    if destination == source or destination.is_relative_to(ROOT / 'raw_dataset'):
+    if destination == source or destination.is_relative_to(ROOT / 'datasets'):
         raise ValueError('扩展文件必须写入独立目录，禁止覆盖原始数据')
     original = source.read_bytes()
     digest = hashlib.sha256(original).hexdigest()
@@ -140,8 +140,8 @@ def build_expansion(source, destination, copies=5, connection='ring'):
 
 def expanded_layout(meta, buses):
     """Separate area drawings while preserving each original electrical layout."""
-    saved = ROOT / 'data/demo_area/layout.json'
-    source = next((p for p in (ROOT / 'raw_dataset/extracted').glob('*.dat')
+    saved = ROOT / 'gmss/assets/layout.json'
+    source = next((p for p in (ROOT / 'datasets/shijiazhuang').glob('*.dat')
                    if hashlib.sha256(p.read_bytes()).hexdigest() == meta['source_sha256']), None)
     if source is None or not saved.exists():
         return None

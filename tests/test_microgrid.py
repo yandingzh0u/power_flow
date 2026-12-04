@@ -19,7 +19,7 @@ from gmss.raw_solver import solve
 class MicrogridTests(unittest.TestCase):
     def test_two_snapshots_four_algorithms_same_dat_ac_model(self):
         for hour, count in (('13', 2145), ('20', 2146)):
-            source = ROOT / f'raw_dataset/extracted/{hour}点sim2合并anony.dat'
+            source = ROOT / f'datasets/shijiazhuang/{hour}点sim2合并anony.dat'
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
             reference = None
             for algorithm in ('nr', 'damped-nr', 'bpa-style', 'partitioned-nr'):
@@ -62,7 +62,7 @@ class MicrogridTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
 
     def test_load_perturbation_returns_to_distribution_and_matches_newton(self):
-        source = ROOT / 'raw_dataset/extracted/13点sim2合并anony.dat'
+        source = ROOT / 'datasets/shijiazhuang/13点sim2合并anony.dat'
         template = json.loads(TEMPLATE.read_text())
         changed = deepcopy(template)
         changed['buses'][1]['load_p_mw'] += .04
@@ -103,7 +103,7 @@ class MicrogridTests(unittest.TestCase):
         self.assertTrue(mg_ids.issubset(set(plan.domain_part_ids)))
 
     def test_export_and_charging_reverse_the_pcc_response(self):
-        source = ROOT / 'raw_dataset/extracted/20点sim2合并anony.dat'
+        source = ROOT / 'datasets/shijiazhuang/20点sim2合并anony.dat'
         template = json.loads(TEMPLATE.read_text())
         for b in template['buses']:
             b['load_p_mw'] *= .2
@@ -170,7 +170,7 @@ class MicrogridTests(unittest.TestCase):
 
     def test_archived_input_is_not_automatically_extended_and_layout_is_preserved(self):
         base = run_case(original_dat('13'), 'nr', builtin=True)
-        source = ROOT / 'raw_dataset/extracted/13点sim2合并anony.dat'
+        source = ROOT / 'datasets/shijiazhuang/13点sim2合并anony.dat'
         current = run_case(source, 'nr', builtin=True)
         self.assertEqual(base['scenario']['microgrids'], [])
         self.assertEqual(base['scenario']['bus_count'], 2121)
@@ -180,7 +180,7 @@ class MicrogridTests(unittest.TestCase):
         self.assertNotEqual(base['run']['source_sha256'], current['run']['source_sha256'])
 
     def test_microgrid_transformer_explicit_base_does_not_follow_global_assumption(self):
-        source = ROOT / 'raw_dataset/extracted/13点sim2合并anony.dat'
+        source = ROOT / 'datasets/shijiazhuang/13点sim2合并anony.dat'
         _, _, first, _ = read_dat(source)
         _, _, second, _ = read_dat(source, transformer_base_mva=100.)
         for a, b in zip(first, second):

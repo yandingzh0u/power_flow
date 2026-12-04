@@ -9,7 +9,7 @@ import json
 import math
 from pathlib import Path
 
-TEMPLATE = Path(__file__).resolve().parents[1] / 'data/microgrid/default_template.json'
+TEMPLATE = Path(__file__).resolve().parents[1] / 'gmss/assets/microgrid_template.json'
 MARKER = '.GMSS_MICROGRID '
 
 
