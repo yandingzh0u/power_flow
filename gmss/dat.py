@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import warnings
 import numpy as np
-from scipy.sparse import bmat, coo_matrix, diags
+from scipy.sparse import bmat, coo_matrix, csr_matrix, diags
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
@@ -22,8 +22,9 @@ def impedance_policy(base, transformer_base_mva):
             "is_assumption": assumed, "label": label}
 
 
-def read_dat(path, transformer_base_mva=None):
-    text = path.read_text(encoding="gbk")
+def read_dat(path, transformer_base_mva=None, text=None):
+    if text is None:
+        text = path.read_text(encoding="gbk")
     match = re.search(r"/MVA_BASE\s*=\s*([0-9.]+)", text)
     if not match:
         raise ValueError("System MVA base must be explicitly supplied")
@@ -39,6 +40,8 @@ def read_dat(path, transformer_base_mva=None):
         # Follow the documented Fortran fixed-format implicit decimal convention.
         return float(value) if "." in value or "e" in value.lower() else float(value) / 10 ** decimals
     for line_number, line in enumerate(text.splitlines(), 1):
+        if line.startswith(("R", "X", "BQ", "BG", "BX", "E ", "L+")):
+            raise ValueError("Additional control/branch cards require explicit support")
         if line.startswith(">SOL_ITER"):
             instructions.append(line)
         if line[:2] in ("B ", "BE", "BS"):
@@ -79,8 +82,6 @@ def read_dat(path, transformer_base_mva=None):
                              "impedance_scale": scale,
                              "half_y": complex(g, b), "tap": tap, "rate_mva": rate,
                              "regularized": regularized, "source_line": line_number})
-    if any(line.startswith(("R", "X", "BQ", "BG", "BX", "E ", "L+")) for line in text.splitlines()):
-        raise ValueError("Additional control/branch cards require explicit support")
     from .microgrid import attach_microgrid_metadata
     attach_microgrid_metadata(text, buses, branches, base)
     return base, buses, branches, instructions
@@ -105,28 +106,47 @@ def stamp(base, buses, branches):
     return coo_matrix((vv, (rr, cc)), shape=(len(buses), len(buses))).tocsr()
 
 def newton(base, buses, ybus, observer=None, damped=False, max_iterations=30, tolerance=1e-8, check_islands=True):
+    if not isinstance(ybus, csr_matrix):
+        ybus = ybus.tocsr()
+    slack = np.array([i for i, b in enumerate(buses) if b["subtype"] == "S"], dtype=int)
+    island_labels = None
     if check_islands:
-        graph = ybus.copy()
-        graph.setdiag(0)
-        graph.eliminate_zeros()
-        graph.data = np.ones(len(graph.data))
-        count, labels = connected_components(graph, directed=False)
-        for island in range(count):
-            if sum(b['subtype'] == 'S' for i, b in enumerate(buses) if labels[i] == island) != 1:
-                raise ValueError('Each AC island must have exactly one BS reference')
+        if np.any(ybus.data == 0):
+            graph = ybus.copy()
+            graph.eliminate_zeros()
+            graph_adj = csr_matrix((np.ones(len(graph.indices), dtype=np.int8), graph.indices, graph.indptr), shape=graph.shape)
+        else:
+            graph_adj = csr_matrix((np.ones(len(ybus.indices), dtype=np.int8), ybus.indices, ybus.indptr), shape=ybus.shape)
+        count, island_labels = connected_components(graph_adj, directed=False)
+        if not np.all(np.bincount(island_labels[slack], minlength=count) == 1):
+            raise ValueError('Each AC island must have exactly one BS reference')
     pq = np.array([i for i, b in enumerate(buses) if b["subtype"] == " "], dtype=int)
     non_slack = np.array([i for i, b in enumerate(buses) if b["subtype"] != "S"], dtype=int)
-    vm = np.array([1.0 if b["subtype"] == " " else b["vm"] for b in buses])
-    va = np.array([np.deg2rad(b["va"]) for b in buses])
+    vm = np.array([1.0 if b["subtype"] == " " else b["vm"] for b in buses], dtype=np.float64)
+    if island_labels is not None:
+        island_va = np.zeros(count, dtype=np.float64)
+        for s_idx in slack:
+            island_va[island_labels[s_idx]] = np.deg2rad(buses[int(s_idx)]["va"])
+        va = island_va[island_labels].copy()
+    else:
+        va = np.array([np.deg2rad(b["va"]) for b in buses], dtype=np.float64)
+        if len(slack) and len(non_slack):
+            mean_angle = float(np.angle(np.mean(np.exp(1j * va[slack]))))
+            va[non_slack] = mean_angle
     specified = np.array([complex(b["p"], b["q"]) / base for b in buses])
     history = []
+    recent_phi = []
     for iteration in range(max_iterations + 1):
         voltage = vm * np.exp(1j * va)
         current = ybus @ voltage
         mismatch = voltage * np.conj(current) - specified
         residual = np.r_[mismatch[non_slack].real, mismatch[pq].imag]
         norm = float(np.max(np.abs(residual), initial=0))
+        phi = 0.5 * float(np.dot(residual, residual))
         history.append(norm)
+        recent_phi.append(phi)
+        if len(recent_phi) > 4:
+            recent_phi.pop(0)
         if observer:
             observer({'stage': 'newton', 'iteration': iteration, 'max_mismatch_pu': norm}, voltage.copy())
         if norm < tolerance:
@@ -144,15 +164,20 @@ def newton(base, buses, ybus, observer=None, damped=False, max_iterations=30, to
             step = spsolve(jacobian, -residual)
         damping = 1.0
         if damped:
+            phi_ref = max(recent_phi)
             for _ in range(20):
                 trial_va, trial_vm = va.copy(), vm.copy()
                 trial_va[non_slack] += damping * step[:len(non_slack)]
                 trial_vm[pq] += damping * step[len(non_slack):]
-                trial_v = trial_vm * np.exp(1j * trial_va)
-                trial_m = trial_v * np.conj(ybus @ trial_v) - specified
-                trial_norm = np.max(np.abs(np.r_[trial_m[non_slack].real, trial_m[pq].imag]), initial=0)
-                if np.isfinite(trial_norm) and (trial_vm > 0).all() and trial_norm < norm:
-                    break
+                if np.isfinite(trial_vm).all() and (trial_vm > 0.05).all():
+                    trial_v = trial_vm * np.exp(1j * trial_va)
+                    trial_m = trial_v * np.conj(ybus @ trial_v) - specified
+                    trial_res = np.r_[trial_m[non_slack].real, trial_m[pq].imag]
+                    trial_norm = float(np.max(np.abs(trial_res), initial=0))
+                    trial_phi = 0.5 * float(np.dot(trial_res, trial_res))
+                    if np.isfinite(trial_phi) and (trial_norm < tolerance or trial_norm < norm
+                                                   or trial_phi <= (1.0 - 2e-4 * damping) * phi_ref):
+                        break
                 damping *= .5
             else:
                 raise RuntimeError('Damped Newton could not find a decreasing step')

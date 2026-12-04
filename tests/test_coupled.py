@@ -133,6 +133,80 @@ class CoupledTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly one BS'):
             solve_coupled(100., buses, y, [], workers=1)
 
+    def test_nonzero_slack_angle_near_resistive_and_negative_x_star(self):
+        from gmss.bpa import SolutionOptions, solve_bpa_style
+        # Non-zero BS angle (90 deg) must converge cleanly in all solvers
+        buses, y, parts = loop_case()
+        buses[0]['va'] = 90.0
+        vc, dc = solve_coupled(100., buses, y, parts, workers=2)
+        vg, _ = newton(100., buses, y)
+        vd, _ = newton(100., buses, y, damped=True)
+        vb, _ = solve_bpa_style(100., buses, y, SolutionOptions())
+        np.testing.assert_allclose(vc, vg, atol=1e-10)
+        np.testing.assert_allclose(vd, vg, atol=1e-10)
+        np.testing.assert_allclose(vb, vg, atol=1e-10)
+
+        # Near-resistive branch (eps_x = 1e-12) triggers pivot growth guard cleanly
+        rbuses = [
+            {'key': ('S', 110.0), 'subtype': 'S', 'p': 0.0, 'q': 0.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+            {'key': ('B1', 10.0), 'subtype': ' ', 'p': -10.0, 'q': -2.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+            {'key': ('B2', 10.0), 'subtype': ' ', 'p': -5.0, 'q': -1.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+        ]
+        redges = [
+            {'from': ('S', 110.0), 'to': ('B1', 10.0), 'r': 0.01, 'x': 0.05, 'half_y': 0j, 'tap': 1.0},
+            {'from': ('B1', 10.0), 'to': ('B2', 10.0), 'r': 0.02, 'x': 1e-12, 'half_y': 0j, 'tap': 1.0},
+        ]
+        ry = stamp(100., rbuses, redges)
+        vr, _ = solve_coupled(100., rbuses, ry, [{'internal': [1, 2]}], workers=1)
+        vr_ref, _ = newton(100., rbuses, ry)
+        np.testing.assert_allclose(vr, vr_ref, atol=1e-10)
+
+        # Negative-X 3-winding star with cancelling susceptance
+        sbuses = [
+            {'key': ('S', 110.0), 'subtype': 'S', 'p': 0.0, 'q': 0.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+            {'key': ('STAR', 10.0), 'subtype': ' ', 'p': 0.0, 'q': 0.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+            {'key': ('L1', 10.0), 'subtype': ' ', 'p': -5.0, 'q': -1.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+            {'key': ('L2', 10.0), 'subtype': ' ', 'p': -4.0, 'q': -1.0, 'gs': 0.0, 'bs': 0.0, 'vm': 1.0, 'va': 0.0},
+        ]
+        sedges = [
+            {'from': ('S', 110.0), 'to': ('STAR', 10.0), 'r': 0.0, 'x': 0.10, 'half_y': 0j, 'tap': 1.0},
+            {'from': ('STAR', 10.0), 'to': ('L1', 10.0), 'r': 0.0, 'x': -0.20, 'half_y': 0j, 'tap': 1.0},
+            {'from': ('STAR', 10.0), 'to': ('L2', 10.0), 'r': 0.0, 'x': -0.20 - 1e-11, 'half_y': 0j, 'tap': 1.0},
+        ]
+        sy = stamp(100., sbuses, sedges)
+        vs, _ = solve_coupled(100., sbuses, sy, [{'internal': [1, 2, 3]}], workers=1)
+        vs_ref, _ = newton(100., sbuses, sy)
+        np.testing.assert_allclose(vs, vs_ref, atol=1e-10)
+
+    def test_fixed_sparsity_pv_pq_qlimit_switching_zero_rebuilds(self):
+        buses, y, parts = loop_case()
+        # Clamp PV bus 3 Qmax to 1.0 Mvar so it must switch PV -> PQ
+        buses[3].update(raw_qmax_mvar=1.0, raw_qmin_mvar=-1.0, load_q=0.0)
+        vq, det = solve_coupled(100., buses, y, parts, workers=2, enforce_q_limits=True)
+        self.assertEqual(det['structure_rebuilds'], 0)
+        self.assertGreaterEqual(det['pv_pq_switches'], 1)
+        sq = vq * np.conj(y @ vq) * 100.0
+        self.assertLessEqual(float(sq[3].imag), 1.0 + 1e-5)
+        self.assertGreaterEqual(float(sq[3].imag), -1.0 - 1e-5)
+
+    def test_large_domain_sparse_mmd_matches_global_newton(self):
+        # Single domain with >512 unknowns (300 PQ buses -> 600 unknowns) exercises _symbolic_mmd_sparse
+        n = 301
+        buses = [{'key': (f'B{i}', 110 if i == 0 else 10), 'subtype': 'S' if i == 0 else ' ',
+                  'vm': 1.02 if i == 0 else 1.0, 'va': 0.0, 'p': 0.0 if i == 0 else -0.05,
+                  'q': 0.0 if i == 0 else -0.01, 'gs': 0.0, 'bs': 0.0} for i in range(n)]
+        edges = [{'from': buses[i]['key'], 'to': buses[i + 1]['key'], 'r': 0.002, 'x': 0.006, 'half_y': 0j, 'tap': 1.0}
+                 for i in range(n - 1)]
+        # Add meshed cross-chords inside the large domain
+        for i in range(10, n - 20, 15):
+            edges.append({'from': buses[i]['key'], 'to': buses[i + 17]['key'], 'r': 0.005, 'x': 0.012, 'half_y': 0j, 'tap': 1.0})
+        y = stamp(100., buses, edges)
+        parts = [{'internal': list(range(1, n))}]
+        vc, det = solve_coupled(100., buses, y, parts, workers=2)
+        vg, _ = newton(100., buses, y)
+        np.testing.assert_allclose(vc, vg, atol=1e-10)
+        self.assertEqual(sum(s.get('global_lu_fallbacks', 0) for s in det['steps']), 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -235,7 +235,7 @@ def bind_microgrid_partitions(model, parts):
     return parts
 
 
-def microgrid_states(model, voltage):
+def microgrid_states(model, voltage, residual=None, v_reduced=None, edges_by_line=None):
     """Measure the actual PCC response and unsatisfied subsystem AC equations.
 
     Positive import is distribution -> MG at the HV transformer terminal.
@@ -247,12 +247,22 @@ def microgrid_states(model, voltage):
         return []
     import numpy as np
     group = model['group_index']
-    _, anchors = np.unique(group, return_index=True)
-    v = voltage[anchors]
-    injection = v * np.conj(model['y_reduced'] @ v) * model['base']
-    specified = np.array([complex(b['p'], b['q']) for b in model['reduced']])
-    residual = injection - specified
-    edges = {e['source_line']: e for e in model['branches']}
+    if v_reduced is None or residual is None:
+        _, anchors = np.unique(group, return_index=True)
+        v = voltage[anchors]
+        injection = v * np.conj(model['y_reduced'] @ v) * model['base']
+        specified = np.array([complex(b['p'], b['q']) for b in model['reduced']])
+        residual = injection - specified
+    else:
+        v = v_reduced
+    if edges_by_line is None:
+        needed = set()
+        for mg in systems:
+            needed.add(mg['interface_branch_id'])
+            needed.update(mg['internal_branch_ids'])
+        edges = {e['source_line']: e for e in model['branches'] if e['source_line'] in needed}
+    else:
+        edges = edges_by_line
     rows = []
     for mg in systems:
         e = edges[mg['interface_branch_id']]

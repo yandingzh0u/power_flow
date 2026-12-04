@@ -32,6 +32,11 @@ class IterationTrace:
         self.yff, self.yft, self.ytf, self.ytt = [np.array([e[k] for e in self.interfaces], dtype=complex)
                                                for k in ('yff', 'yft', 'ytf', 'ytt')]
         self.rates = np.array([e['rate_mva'] for e in self.interfaces])
+        mg_needed = set()
+        for mg in model.get('microgrids', []):
+            mg_needed.add(mg['interface_branch_id'])
+            mg_needed.update(mg['internal_branch_ids'])
+        self.mg_edges = {e['source_line']: e for e in model['branches'] if e['source_line'] in mg_needed} if mg_needed else {}
 
     def measure(self, voltage, event):
         base = self.model['base']
@@ -66,7 +71,8 @@ class IterationTrace:
         states = np.column_stack((abs(voltage), np.rad2deg(np.angle(voltage)),
                                   injection.real[self.group], injection.imag[self.group]))
         result = {'partition_states': partitions, 'boundary_flows': boundaries,
-                  'microgrid_states': microgrid_states(self.model, voltage),
+                  'microgrid_states': microgrid_states(self.model, voltage, residual=mismatch,
+                                                       v_reduced=v, edges_by_line=self.mg_edges),
                   'node_state_scope': 'iteration voltage; P/Q is reduced-bus aggregate net injection (includes shunts)',
                   'boundary_flow_columns': ['source_line', 'p_from_mw', 'q_from_mvar', 'p_to_mw', 'q_to_mvar', 'loading_percent']}
         # A full small-grid iteration used to create two nested Python lists

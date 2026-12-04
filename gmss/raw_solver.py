@@ -32,9 +32,10 @@ def save_csv(path, records):
         writer.writerows(records)
 
 
-def validate_bpa_scope(path, buses):
+def validate_bpa_scope(path, buses, lines=None):
     """Reject unsupported controls instead of silently omitting network cards."""
-    lines = path.read_text(encoding="gbk").splitlines()
+    if lines is None:
+        lines = path.read_text(encoding="gbk").splitlines()
     for number, line in enumerate(lines, 1):
         if not line.strip() or line.startswith("."):
             continue
@@ -65,20 +66,77 @@ def validate_bpa_scope(path, buses):
             raise ValueError("Nonzero QMIN on B-blank requires an explicit scheduling rule")
 
 
-def parse_model(path, transformer_base_mva=None):
+def parse_model(path, transformer_base_mva=None, text=None):
     """Read and validate the input cards, before building the electrical model."""
     started = time.perf_counter()
-    base, buses, branches, instructions = read_dat(path, transformer_base_mva=transformer_base_mva)
-    validate_bpa_scope(path, buses)
+    if text is None:
+        text = path.read_text(encoding="gbk")
+    base, buses, branches, instructions = read_dat(path, transformer_base_mva=transformer_base_mva, text=text)
+    validate_bpa_scope(path, buses, lines=text.splitlines())
     return base, buses, branches, instructions, (time.perf_counter() - started) * 1000
+
+
+def _ordinary_branch_flows(ordinary, voltage, base):
+    """Vectorized branch-flow recovery identical to per-branch branch_flow()."""
+    m = len(ordinary)
+    if not m:
+        return []
+    f_idx = np.fromiter((b["f"] for b in ordinary), dtype=np.int32, count=m)
+    t_idx = np.fromiter((b["t"] for b in ordinary), dtype=np.int32, count=m)
+    yff = np.fromiter((b["yff"] for b in ordinary), dtype=np.complex128, count=m)
+    yft = np.fromiter((b["yft"] for b in ordinary), dtype=np.complex128, count=m)
+    ytf = np.fromiter((b["ytf"] for b in ordinary), dtype=np.complex128, count=m)
+    ytt = np.fromiter((b["ytt"] for b in ordinary), dtype=np.complex128, count=m)
+    rates = np.fromiter((b["rate_mva"] for b in ordinary), dtype=np.float64, count=m)
+
+    vf = voltage[f_idx]
+    vt = voltage[t_idx]
+    i_from = yff * vf + yft * vt
+    i_to = ytf * vf + ytt * vt
+    s_from = vf * np.conj(i_from) * base
+    s_to = vt * np.conj(i_to) * base
+
+    p_from = s_from.real.tolist()
+    q_from = s_from.imag.tolist()
+    p_to = s_to.real.tolist()
+    q_to = s_to.imag.tolist()
+    has_rate = rates != 0.0
+    safe_rate = np.where(has_rate, rates, 1.0)
+    cur_load = (np.maximum(np.abs(i_from), np.abs(i_to)) * base / safe_rate * 100.0).tolist()
+    app_load = (np.maximum(np.abs(s_from), np.abs(s_to)) / safe_rate * 100.0).tolist()
+    act_load = (np.maximum(np.abs(s_from.real), np.abs(s_to.real)) / safe_rate * 100.0).tolist()
+    has_rate_list = has_rate.tolist()
+
+    flows = []
+    for i, b in enumerate(ordinary):
+        rated = has_rate_list[i]
+        flows.append({
+            "kind": b["kind"], "source_line": b["source_line"],
+            "from_name": b["from"][0], "from_kv": b["from"][1],
+            "to_name": b["to"][0], "to_kv": b["to"][1],
+            "rate_mva": b["rate_mva"], "r_pu": b["r"], "x_pu": b["x"],
+            "input_r_pu": b.get("input_r_pu", b["r"]),
+            "input_x_pu": b.get("input_x_pu", b["x"]),
+            "impedance_base_mva": b.get("impedance_base_mva", base),
+            "impedance_scale": b.get("impedance_scale", 1.0),
+            "tap_ratio_pu": b["tap"],
+            "p_from_mw": p_from[i], "q_from_mvar": q_from[i],
+            "p_to_mw": p_to[i], "q_to_mvar": q_to[i],
+            "current_loading_percent": cur_load[i] if rated else None,
+            "apparent_power_loading_percent": app_load[i] if rated else None,
+            "active_power_ratio_percent": act_load[i] if rated else None,
+        })
+    return flows
 
 
 def solve(path, output=None, algorithm="nr", observer=None, include_results=False,
           transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    raw_bytes = path.read_bytes()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
     if algorithm not in ("nr", "damped-nr", "bpa-style", "partitioned-nr"):
         raise ValueError(f"Unknown algorithm: {algorithm}")
-    base, buses, branches, instructions, model_parse_ms = parse_model(path, transformer_base_mva)
+    text = raw_bytes.decode("gbk")
+    base, buses, branches, instructions, model_parse_ms = parse_model(path, transformer_base_mva, text=text)
     policy = impedance_policy(base, transformer_base_mva)
     source_bus_count, source_branch_count = len(buses), len(branches)
     from .microgrid import microgrids_from_dat
@@ -175,9 +233,15 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
     specified = np.array([complex(b["p"], b["q"]) for b in buses])
     allocations = specified.copy()
     for members, anchor in zip(memberships, anchors):
-        total = sum(network[i] for i in members)
-        others = sum(specified[i] for i in members if i != anchor)
         kind = buses[anchor]["subtype"]
+        if kind == " ":
+            continue
+        if len(members) == 1:
+            total = network[anchor]
+            others = 0j
+        else:
+            total = sum(network[i] for i in members)
+            others = sum(specified[i] for i in members if i != anchor)
         if kind == "S":
             allocations[anchor] = total - others
         elif kind == "E":
@@ -204,7 +268,7 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
             ideal_s[edge] = subtotal[node] if node == b["f"] else -subtotal[node]
             subtotal[previous[node]] += subtotal[node]
     recovered = network.copy()
-    flows = [branch_flow(b, voltage, base) for b in ordinary]
+    flows = _ordinary_branch_flows(ordinary, voltage, base)
     for b, power in zip(ideal, ideal_s):
         recovered[b["f"]] += power
         recovered[b["t"]] -= power
@@ -232,12 +296,16 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
     # Test KCL at every original bus, including recovered ideal-branch flows.
     if equation_residual > 1e-4:
         raise RuntimeError(f"Original-bus KCL residual too large: {equation_residual} MVA")
+    vm_list = np.abs(voltage).tolist()
+    va_list = np.rad2deg(np.angle(voltage)).tolist()
+    rec_p = recovered.real.tolist()
+    rec_q = recovered.imag.tolist()
     bus_rows = [{"name": b["key"][0], "base_kv": b["key"][1], "type": b["subtype"].strip() or "PQ",
-                 "source_line": b["source_line"], "vm_pu": float(abs(voltage[i])),
-                 "va_degree": float(np.rad2deg(np.angle(voltage[i]))),
-                 "net_p_injection_mw": float(recovered[i].real),
-                 "net_q_injection_mvar": float(recovered[i].imag),
-                 "be_q_mvar": float(recovered[i].imag + b["load_q"]) if b["subtype"] == "E" else None}
+                 "source_line": b["source_line"], "vm_pu": vm_list[i],
+                 "va_degree": va_list[i],
+                 "net_p_injection_mw": rec_p[i],
+                 "net_q_injection_mvar": rec_q[i],
+                 "be_q_mvar": rec_q[i] + b["load_q"] if b["subtype"] == "E" else None}
                 for i, b in enumerate(buses)]
     if algorithm == 'bpa-style':
         for bus, row in zip(buses, bus_rows):

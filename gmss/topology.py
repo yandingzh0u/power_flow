@@ -519,3 +519,103 @@ def topology(model, parts, label, result=None, use_saved_layout=True, prepared_l
                                       'center': [(min(p[0] for p in coords) + max(p[0] for p in coords))/2,
                                                  (min(p[1] for p in coords) + max(p[1] for p in coords))/2]})
     return {'layout': layout, 'scenario': scenario}
+
+
+def apply_results_to_topology(initial_payload, model, parts, result):
+    """Return a new solved topology payload without recomputing static layout/clusters.
+
+    Preserves initial_payload immutably so previously emitted 'network' events stay untouched.
+    """
+    init_scen = initial_payload['scenario']
+    bus_rows = result.get('bus_results', [])
+    buses = []
+    vm_by_id = {}
+    cl_min_vm = {}
+    cl_max_vm = {}
+    for b, r in zip(init_scen['buses'], bus_rows):
+        vm = r.get('vm_pu')
+        nb = dict(b)
+        nb['vm'] = vm
+        nb['va'] = r.get('va_degree')
+        nb['p'] = r.get('net_p_injection_mw')
+        nb['q'] = r.get('net_q_injection_mvar')
+        buses.append(nb)
+        vm_by_id[nb['id']] = vm
+        cid = nb.get('lv_cluster_id')
+        if cid is not None and vm is not None:
+            prev_min = cl_min_vm.get(cid)
+            if prev_min is None or vm < prev_min:
+                cl_min_vm[cid] = vm
+            prev_max = cl_max_vm.get(cid)
+            if prev_max is None or vm > prev_max:
+                cl_max_vm[cid] = vm
+
+    flows = {r['source_line']: r for r in result.get('branch_results', [])}
+    lines = []
+    for e in init_scen['lines']:
+        r = flows.get(e['source_line'], {})
+        ne = dict(e)
+        ne['loading'] = r.get('current_loading_percent')
+        ne['p'] = r.get('p_from_mw')
+        ne['q'] = r.get('q_from_mvar')
+        ne['p_to'] = r.get('p_to_mw')
+        ne['q_to'] = r.get('q_to_mvar')
+        ne['apparent_power_loading_percent'] = r.get('apparent_power_loading_percent')
+        lines.append(ne)
+
+    cl_max_loading = {}
+    trafos = []
+    for e in init_scen['trafos']:
+        r = flows.get(e['source_line'], {})
+        loading = r.get('current_loading_percent')
+        ne = dict(e)
+        ne['loading'] = loading
+        ne['p'] = r.get('p_from_mw')
+        ne['q'] = r.get('q_from_mvar')
+        ne['p_to'] = r.get('p_to_mw')
+        ne['q_to'] = r.get('q_to_mvar')
+        ne['apparent_power_loading_percent'] = r.get('apparent_power_loading_percent')
+        ne['p_hv'] = ne['p']
+        ne['q_hv'] = ne['q']
+        ne['vm_hv'] = vm_by_id.get(ne['hv'])
+        ne['vm_lv'] = vm_by_id.get(ne['lv'])
+        trafos.append(ne)
+        if ne.get('is_lv_trafo') and loading is not None:
+            cid = ne.get('lv_cluster_id')
+            if cid is not None:
+                prev = cl_max_loading.get(cid)
+                if prev is None or loading > prev:
+                    cl_max_loading[cid] = loading
+
+    lv_clusters = []
+    for cl in init_scen.get('lv_clusters', []):
+        nc = dict(cl)
+        cid = nc['id']
+        nc['min_vm'] = cl_min_vm.get(cid)
+        nc['max_vm'] = cl_max_vm.get(cid)
+        ml = cl_max_loading.get(cid)
+        if ml is None and nc.get('trafo_id') is not None:
+            ml = flows.get(nc['trafo_id'], {}).get('current_loading_percent')
+        nc['max_loading'] = ml
+        lv_clusters.append(nc)
+
+    serial_parts = [{k: v for k, v in p.items() if k not in ('internal', 'boundary')} for p in parts]
+    finite_vm = [p['max_vm_delta_vs_full_pu'] for p in parts if p.get('max_vm_delta_vs_full_pu') is not None]
+    finite_va = [p['max_va_delta_vs_full_deg'] for p in parts if p.get('max_va_delta_vs_full_deg') is not None]
+    summary = dict(init_scen['summary'])
+    summary['converged'] = sum(p['converged'] is True for p in parts)
+    summary['max_vm_error'] = max(finite_vm, default=None)
+    summary['max_va_error'] = max(finite_va, default=None)
+
+    scenario = dict(init_scen)
+    scenario['buses'] = buses
+    scenario['lines'] = lines
+    scenario['trafos'] = trafos
+    scenario['microgrids'] = [dict(m) for m in init_scen.get('microgrids', [])]
+    scenario['lv_clusters'] = lv_clusters
+    scenario['partitions'] = serial_parts
+    scenario['summary'] = summary
+    scenario['result_status'] = 'computed'
+    scenario['loading_summary'] = {k: result[k] for k in ('L_loading', 'T_loading')}
+    scenario['partitioning'] = model.get('partitioning')
+    return {'layout': initial_payload['layout'], 'scenario': scenario}

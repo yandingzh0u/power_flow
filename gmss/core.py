@@ -13,7 +13,7 @@ import numpy as np
 
 from .partition import build_partitions, verify_partitions
 from .raw_solver import solve, DEFAULT_TRANSFORMER_BASE_MVA
-from .topology import topology
+from .topology import topology, apply_results_to_topology
 from .expansion import read_expansion
 from .telemetry import IterationTrace
 from .microgrid import microgrid_states
@@ -31,8 +31,10 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
     emit = emit or (lambda kind, data: None)
     started = time.perf_counter()
     started_at = datetime.now(timezone.utc).isoformat()
-    before = hashlib.sha256(source.read_bytes()).hexdigest()
-    known_layout = builtin or any(hashlib.sha256(p.read_bytes()).hexdigest() == before
+    source_bytes = source.read_bytes()
+    before = hashlib.sha256(source_bytes).hexdigest()
+    source_size = len(source_bytes)
+    known_layout = builtin or any(p.stat().st_size == source_size and hashlib.sha256(p.read_bytes()).hexdigest() == before
                                   for p in (ROOT / 'raw_dataset/extracted').glob('*.dat'))
     context = {}
     label = label or source.name
@@ -122,7 +124,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
     elif partitioned:
         emit('log', {'message': f"开始 {len(context['parts'])} 个配网分区的固定边界牛顿校核；边界电压来自本次全网求解"})
         verify_partitions(context['model'], context['parts'], context['voltage'], emit)
-    payload = topology(context['model'], context['parts'], label, result, use_saved_layout=known_layout, prepared_layout=context['initial_payload']['layout'])
+    payload = apply_results_to_topology(context['initial_payload'], context['model'], context['parts'], result)
     mg_states = microgrid_states(context['model'], context['voltage'])
     for mg, row in zip(payload['scenario']['microgrids'], mg_states):
         mg.update(row, converged=row['max_equation_residual_mva'] < 1e-4)

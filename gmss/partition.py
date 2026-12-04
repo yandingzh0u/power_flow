@@ -5,16 +5,16 @@ branches. A structural cost estimate selects the granularity, not a solved state
 Small disconnected feeders stay separate domains and share a CPU work queue.
 """
 from __future__ import annotations
-from collections import OrderedDict
-from copy import deepcopy
+from collections import OrderedDict, defaultdict
 import math
+from operator import itemgetter
 import os
 import threading
 import time
 
 import numpy as np
 import pymetis
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from .dat import newton
@@ -34,6 +34,52 @@ def available_cpus():
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1)
 
 
+_PART_LIST_KEYS = ('internal', 'boundary', 'internal_buses', 'boundary_buses',
+                   'boundary_internal_buses', 'neighbor_partition_ids')
+
+
+def _clone_parts(parts):
+    """Fast shallow clone with isolated list fields (~100x faster than deepcopy)."""
+    cloned = []
+    for p in parts:
+        q = dict(p)
+        for k in _PART_LIST_KEYS:
+            v = q.get(k)
+            if v is not None:
+                q[k] = list(v)
+        cloned.append(q)
+    return cloned
+
+
+def _clone_info(info):
+    out = dict(info)
+    if 'candidates' in out:
+        out['candidates'] = [dict(r) for r in out['candidates']]
+    return out
+
+
+def _split_metis_connected(local_graph, part_arr, count):
+    """Find connected sub-components of all METIS partitions in one O(N) pass."""
+    n = local_graph.shape[0]
+    indptr = local_graph.indptr
+    indices = local_graph.indices
+    rows = np.repeat(np.arange(n, dtype=np.int32), np.diff(indptr))
+    same = part_arr[rows] == part_arr[indices]
+    if np.any(same):
+        sr = rows[same]
+        sc = indices[same]
+        masked = csr_matrix((np.ones(len(sr), dtype=np.int8), (sr, sc)), shape=(n, n))
+    else:
+        masked = csr_matrix((n, n), dtype=np.int8)
+    nc, comp_labels = connected_components(masked, directed=False)
+    # Order groups deterministically by (metis_part, first_vertex) matching per-part loop
+    order = np.argsort(comp_labels, kind='stable')
+    offs = np.searchsorted(comp_labels[order], np.arange(nc + 1))
+    comps = [order[offs[c]:offs[c + 1]] for c in range(nc)]
+    comps.sort(key=lambda arr: (int(part_arr[arr[0]]), int(arr[0])))
+    return comps
+
+
 def build_partitions(model, target_size=None, strategy=None):
     started = time.perf_counter()
     strategy = strategy or os.environ.get('GMSS_PARTITION_STRATEGY', 'weighted')
@@ -44,31 +90,49 @@ def build_partitions(model, target_size=None, strategy=None):
     if target_size is not None and target_size < 2:
         raise ValueError('Partition target must be at least 2')
     reduced = model['reduced']
-    distribution = np.flatnonzero([bus['key'][1] < 35 and not bus.get('microgrid_id') for bus in reduced])
-    microgrid_groups = [[i for i, bus in enumerate(reduced) if bus.get('microgrid_id') == mg['id']]
-                        for mg in model.get('microgrids', [])]
+    n_red = len(reduced)
+    mg_by_id = defaultdict(list)
+    dist_list = []
+    dof = np.empty(n_red, dtype=np.int64)
+    for i, bus in enumerate(reduced):
+        mid = bus.get('microgrid_id')
+        if mid:
+            mg_by_id[mid].append(i)
+        elif bus['key'][1] < 35:
+            dist_list.append(i)
+        st = bus['subtype']
+        dof[i] = 0 if st == 'S' else (2 if st == ' ' else 1)
+    distribution = np.array(dist_list, dtype=np.int64)
+    microgrid_groups = [mg_by_id[mg['id']] for mg in model.get('microgrids', [])]
     group = model['group_index']
-    original_by_group = {}
-    for index, node in enumerate(group):
-        original_by_group.setdefault(int(node), []).append(index + 1)
-    lookup = {b['key']: i for i, b in enumerate(model['buses'])}
-    starts = np.fromiter((group[lookup[e['from']]] for e in model['branches']), dtype=int)
-    ends = np.fromiter((group[lookup[e['to']]] for e in model['branches']), dtype=int)
+    branches = model['branches']
+    m_br = len(branches)
+    if m_br and 'f' in branches[0] and 't' in branches[0]:
+        f_idx = np.fromiter(map(itemgetter('f'), branches), dtype=np.int64, count=m_br)
+        t_idx = np.fromiter(map(itemgetter('t'), branches), dtype=np.int64, count=m_br)
+        starts = group[f_idx]
+        ends = group[t_idx]
+    else:
+        lookup = {b['key']: i for i, b in enumerate(model['buses'])}
+        starts = np.fromiter((group[lookup[e['from']]] for e in branches), dtype=np.int64, count=m_br)
+        ends = np.fromiter((group[lookup[e['to']]] for e in branches), dtype=np.int64, count=m_br)
     mask = starts != ends
     a, b = starts[mask], ends[mask]
     graph = coo_matrix((np.ones(2 * len(a)), (np.r_[a, b], np.r_[b, a])),
-                       shape=(len(reduced), len(reduced))).tocsr()
+                       shape=(n_red, n_red)).tocsr()
     graph.sort_indices()
     # Only partitioning penalties change. Ybus / branch impedances stay intact.
-    coupling = np.array([1 / max(abs(complex(e['r'], e['x'])) * abs(e['tap']), 1e-12)
-                         for e in model['branches']])[mask]
+    r_arr = np.fromiter(map(itemgetter('r'), branches), dtype=np.float64, count=m_br)
+    x_arr = np.fromiter(map(itemgetter('x'), branches), dtype=np.float64, count=m_br)
+    tap_arr = np.fromiter(map(itemgetter('tap'), branches), dtype=np.float64, count=m_br)
+    z_eff = np.maximum(np.hypot(r_arr, x_arr) * np.abs(tap_arr), 1e-12)
+    coupling = (1.0 / z_eff)[mask]
     weights = coo_matrix((np.r_[coupling, coupling], (np.r_[a, b], np.r_[b, a])),
                          shape=graph.shape).tocsr()
     positive = weights.data[weights.data > 0]
     scale = float(np.median(positive)) if len(positive) else 1.
     weights.data = np.maximum(1, np.rint(100 * np.sqrt(np.clip(weights.data / scale, .01, 100)))).astype(np.int64)
     degree = np.diff(graph.indptr)
-    dof = np.array([0 if bus['subtype'] == 'S' else 2 if bus['subtype'] == ' ' else 1 for bus in reduced])
     work = np.maximum(1, dof * (degree + 1) ** 2).astype(np.int64)
     # Exact model structure/weights, not a filename or a previous solved state.
     cache_key = (strategy, target_size, available_cpus(), group.tobytes(), distribution.tobytes(),
@@ -79,7 +143,8 @@ def build_partitions(model, target_size=None, strategy=None):
         cached = _partition_cache.get(cache_key)
         if cached is not None:
             _partition_cache.move_to_end(cache_key)
-            parts, info = deepcopy(cached)
+            parts = _clone_parts(cached[0])
+            info = _clone_info(cached[1])
             info.update(elapsed_ms=(time.perf_counter() - started) * 1000, structure_cache_hit=True)
             model['partitioning'] = info
             return bind_microgrid_partitions(model, parts)
@@ -89,32 +154,32 @@ def build_partitions(model, target_size=None, strategy=None):
     offsets = np.searchsorted(labels[order], np.arange(component_count + 1))
     components = [distribution[order[offsets[c]:offsets[c + 1]]] for c in range(component_count)]
     candidates = [int(target_size)] if target_size else ([150] if strategy == 'legacy' else [64, 128, 256])
+    min_candidate = min(candidates)
+    # Pre-slice each splittable component's subgraph ONCE across all candidate target sizes
+    comp_slices = {}
+    for ci, nodes in enumerate(components):
+        if len(nodes) > min_candidate:
+            lg = graph[nodes][:, nodes].tocsr()
+            lw = weights[nodes][:, nodes].tocsr()
+            comp_slices[ci] = (lg, lw, work[nodes])
     cache, candidates_report, best = {}, [], None
     workers = available_cpus()
     for target in candidates:
         groups = []
-        for nodes in components:
+        for ci, nodes in enumerate(components):
             count = max(1, math.ceil(len(nodes) / target))
             if count == 1:
                 groups.append(nodes.tolist())
                 continue
-            local_graph = graph[nodes][:, nodes].tocsr()
-            local_weights = weights[nodes][:, nodes].tocsr()
-            key = (count, local_graph.indptr.tobytes(), local_graph.indices.tobytes(),
-                   local_weights.data.tobytes(), work[nodes].tobytes(), strategy)
+            local_graph, local_weights, local_work = comp_slices[ci]
+            key = (count, ci, strategy)
             if key not in cache:
                 options = pymetis.Options(seed=42, contig=1)
                 result = pymetis.part_graph(count, adjacency=pymetis.CSRAdjacency(local_graph.indptr, local_graph.indices),
-                    vweights=work[nodes] if strategy == 'weighted' else None,
+                    vweights=local_work if strategy == 'weighted' else None,
                     eweights=local_weights.data if strategy == 'weighted' else None, options=options)
-                local_groups = []
-                for p in range(count):
-                    members = np.flatnonzero(np.asarray(result.vertex_part) == p)
-                    if not len(members):
-                        continue
-                    nc, lc = connected_components(local_graph[members][:, members], directed=False)
-                    local_groups.extend(members[lc == c] for c in range(nc))
-                cache[key] = local_groups
+                part_arr = np.asarray(result.vertex_part, dtype=np.int32)
+                cache[key] = _split_metis_connected(local_graph, part_arr, count)
             groups.extend(nodes[members].tolist() for members in cache[key])
         # A microgrid is one protected physical subsystem, never a METIS shard
         # and never absorbed into its parent distribution partition.
@@ -127,13 +192,13 @@ def build_partitions(model, target_size=None, strategy=None):
         interface[a[cut]] = True
         interface[b[cut]] = True
         interface_unknowns = int(dof[interface].sum())
-        # Proxy units, not milliseconds: local fill grows superlinearly, while
-        # the coordinator is serial. Actual timings remain the acceptance test.
-        costs = [float(work[g].sum()) * max(1, len(g)) ** .35 for g in groups]
+        # Proxy units calibrated to Tinney-2 MMD local elimination (near-linear on
+        # distribution trees) vs serial SuperLU Schur coordinator (superlinear).
+        costs = [float(work[g].sum()) * max(1, len(g)) ** .15 for g in groups]
         loads = np.zeros(min(workers, max(1, len(groups))))
         for cost in sorted(costs, reverse=True):
             loads[np.argmin(loads)] += cost
-        score = float(loads.max(initial=0) + 4 * interface_unknowns ** 1.35)
+        score = float(loads.max(initial=0) + 8 * interface_unknowns ** 1.35)
         row = {'target_size': target, 'partition_count': len(groups), 'interface_unknowns': interface_unknowns,
                'estimated_schedule_imbalance': float(loads.max(initial=0) / max(loads.mean(), 1)),
                'weighted_cut_cost': float(coupling[cut].sum()), 'estimated_cost': score}
@@ -141,14 +206,26 @@ def build_partitions(model, target_size=None, strategy=None):
         if best is None or score < best[0]:
             best = score, groups, labels_all, interface, row
     _, groups, labels_all, interface, selected = best
+    is_identity_group = len(group) == n_red and bool(np.array_equal(group, np.arange(n_red)))
+    if not is_identity_group:
+        original_by_group = {}
+        for index, node in enumerate(group):
+            original_by_group.setdefault(int(node), []).append(index + 1)
     parts = []
+    indptr = graph.indptr
+    indices_arr = graph.indices
     for internal in groups:
         internal = sorted(internal)
         connected = set(internal)
-        boundary = sorted({b for a in internal for b in graph.indices[graph.indptr[a]:graph.indptr[a + 1]] if b not in connected})
-        original_ids = sorted(i for node in internal for i in original_by_group[node])
-        boundary_ids = sorted(i for node in boundary for i in original_by_group[node])
-        own_boundary = [i for node in internal if interface[node] for i in original_by_group[node]]
+        boundary = sorted({int(b) for a in internal for b in indices_arr[indptr[a]:indptr[a + 1]] if int(b) not in connected})
+        if is_identity_group:
+            original_ids = [node + 1 for node in internal]
+            boundary_ids = [node + 1 for node in boundary]
+            own_boundary = [node + 1 for node in internal if interface[node]]
+        else:
+            original_ids = sorted(i for node in internal for i in original_by_group[node])
+            boundary_ids = sorted(i for node in boundary for i in original_by_group[node])
+            own_boundary = [i for node in internal if interface[node] for i in original_by_group[node]]
         neighbors = sorted({int(labels_all[b]) + 1 for b in boundary if labels_all[b] >= 0})
         parts.append({'id': len(parts) + 1, 'internal': internal, 'boundary': boundary,
                       'subsystem_type': 'distribution',
@@ -176,7 +253,7 @@ def build_partitions(model, target_size=None, strategy=None):
     # Mutable convergence/status fields are never shared with another run.
     # Bound retained network count; mutable state stays private to each run.
     with _partition_cache_lock:
-        _partition_cache[cache_key] = deepcopy((parts, model['partitioning']))
+        _partition_cache[cache_key] = (_clone_parts(parts), _clone_info(model['partitioning']))
         while len(_partition_cache) > 4:
             _partition_cache.popitem(last=False)
     return parts
