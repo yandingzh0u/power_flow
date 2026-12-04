@@ -65,14 +65,21 @@ def validate_bpa_scope(path, buses):
             raise ValueError("Nonzero QMIN on B-blank requires an explicit scheduling rule")
 
 
+def parse_model(path, transformer_base_mva=None):
+    """Read and validate the input cards, before building the electrical model."""
+    started = time.perf_counter()
+    base, buses, branches, instructions = read_dat(path, transformer_base_mva=transformer_base_mva)
+    validate_bpa_scope(path, buses)
+    return base, buses, branches, instructions, (time.perf_counter() - started) * 1000
+
+
 def solve(path, output=None, algorithm="nr", observer=None, include_results=False,
           transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    base, buses, branches, instructions = read_dat(path, transformer_base_mva=transformer_base_mva)
-    policy = impedance_policy(base, transformer_base_mva)
     if algorithm not in ("nr", "damped-nr", "bpa-style", "partitioned-nr"):
         raise ValueError(f"Unknown algorithm: {algorithm}")
-    validate_bpa_scope(path, buses)
+    base, buses, branches, instructions, model_parse_ms = parse_model(path, transformer_base_mva)
+    policy = impedance_policy(base, transformer_base_mva)
     source_bus_count, source_branch_count = len(buses), len(branches)
     from .microgrid import microgrids_from_dat
     microgrids = microgrids_from_dat(buses, branches)
@@ -132,6 +139,7 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
     model = {'kind': 'model', 'base': base, 'buses': buses, 'branches': branches,
              'reduced': reduced, 'group_index': group_index, 'y_reduced': y_reduced,
              'impedance_policy': policy, 'microgrids': microgrids,
+             'model_parse_ms': model_parse_ms,
              'source_bus_count': source_bus_count, 'source_branch_count': source_branch_count}
     if observer:
         observer(model)
@@ -240,7 +248,8 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
                 row["required_voltage_support_q_mvar"] = row["be_q_mvar"]
                 row.update(allocate_be_reactive(row["be_q_mvar"], bus["raw_qmax_mvar"], bus["raw_qmin_mvar"]))
     source_label = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
-    summary = {"numerical_solve_ms": numerical_solve_ms, "source": source_label, "source_sha256": digest,
+    summary = {"model_parse_ms": model_parse_ms, "numerical_solve_ms": numerical_solve_ms,
+               "source": source_label, "source_sha256": digest,
                'microgrids': microgrids,
                'source_bus_count': source_bus_count, 'source_branch_count': source_branch_count,
                "computed_at_utc": datetime.now(timezone.utc).isoformat(),

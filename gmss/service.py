@@ -14,8 +14,7 @@ import time
 import uuid
 
 from .core import ROOT, run_case
-from .dat import read_dat
-from .raw_solver import validate_bpa_scope
+from .raw_solver import parse_model
 from .expansion import MARKER, read_expansion
 from .uploads import archive_files
 
@@ -76,7 +75,7 @@ def normalize_datasets(records):
             files = [{**f, **file_metadata(f['path'])} for f in record.get('files', [])]
             grouped[dataset_id] = {'id': dataset_id, 'label': name, 'folder_name': name,
                                    'builtin': False, 'files': files, 'snapshots': []}
-        snapshot = {k: record[k] for k in ('id', 'filename', 'path', 'sha256', 'bus_count', 'branch_count') if k in record}
+        snapshot = {k: record[k] for k in ('id', 'filename', 'path', 'sha256', 'bus_count', 'branch_count', 'model_parse_ms') if k in record}
         snapshot.update(snapshot_metadata(record['filename']))
         snapshot['relative_path'] = next((f['path'] for f in grouped[dataset_id]['files']
                                           if PurePosixPath(f['path']).name == record['filename']), record['filename'])
@@ -162,13 +161,13 @@ class JobService:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
                 if target.suffix.lower() == '.dat':
-                    _, buses, branches, _ = read_dat(target)
+                    _, buses, branches, _, model_parse_ms = parse_model(target)
                     if not buses or not branches:
                         raise ValueError(f'{relative.name} 没有可计算的节点或支路')
-                    validate_bpa_scope(target, buses)
                     snapshots.append({'id': f'snapshot-{uuid.uuid4().hex}', 'filename': relative.name,
                                       **snapshot_metadata(relative.name), 'relative_path': str(relative),
                                       'bus_count': len(buses), 'branch_count': len(branches),
+                                      'model_parse_ms': model_parse_ms,
                                       'path': str(target.relative_to(self.runtime)),
                                       'sha256': hashlib.sha256(data).hexdigest()})
             dataset = finish_dataset({'id': f'upload-{folder_id}', 'label': folder_name, 'folder_name': folder_name,

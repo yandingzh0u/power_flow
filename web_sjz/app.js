@@ -2,16 +2,16 @@
 const $ = id => document.getElementById(id);
 const state = {
   dataset:null, snapshot:null, scene:emptyScene(), layout:{},
-  selected:null, color:'partition', layers:{main:true,interface:true,distribution:true,microgrid:true},
+  selected:null, color:'partition', layers:{main:true,interface:true,distribution:true,lv:true,microgrid:true},
   scale:1, offset:{x:0,y:0}, search:'', running:false, importing:false, flow:false, labels:false,
   log:[], run:null, source:'等待上传数据', phase:'等待上传数据', activePartition:null, task:null, dragging:false,
-  focusArea:null, microgridFocus:null, elementPage:0, partitionPage:0, clientElapsedMs:null,
+  focusArea:null, microgridFocus:null, lvClusterFocus:null, expandAllLv:false, elementPage:0, partitionPage:0, clientElapsedMs:null,
 };
 const canvas = $('topology'), ctx = canvas.getContext('2d');
 let size = {w:0,h:0}, nodes = new Map(), edgeLookup = new Map(), stream = null, timer = null, started = null;
 let lastFrame = 0, lastPointer = null;
 let paintPending = false, flowStats={eligible:0,animated:0,zero:0};
-let areaNodes=new Map(), areaEdges=new Map(), visibleBuses=[], visibleLines=[], visibleTrafos=[], interties=[], analysisEdges=null;
+let areaNodes=new Map(), areaEdges=new Map(), lvClusters=new Map(), lvClusterBuses=new Map(), lvClusterLines=new Map(), lvClusterTrafos=new Map(), visibleBuses=[], visibleLines=[], visibleTrafos=[], interties=[], analysisEdges=null;
 function requestDraw(){if(paintPending)return;paintPending=true;requestAnimationFrame(now=>{paintPending=false;draw(now);});}
 function selectedSnapshot(){return state.dataset?.snapshots.find(s=>s.id===state.snapshot);}
 function datasetNote(){const snapshot=selectedSnapshot();$('datasetNote').textContent=!state.dataset?'尚未上传数据 · 每次上传作为一套数据集':snapshot?`当前数据集：${state.dataset.label} · 计算时刻／断面：${snapshot.label} · T 卡按 100 MVA 假设解释；设备按 DAT 读取，过载完整保留`:'一套数据集已上传 · 请选择其中的计算时刻，再运行潮流校核';}
@@ -20,40 +20,84 @@ const fmt = (v,d=2) => v == null || !Number.isFinite(Number(v)) ? '—' : Number
 const exp = v => v == null ? '—' : Number(v).toExponential(3);
 const busTypeLabel = type => type === 'E' ? 'PV' : type === 'S' ? '平衡' : type === 'PQ' || !type ? 'PQ' : type;
 const partLabel = id => trace.partIndex.get(id)?.display_name||`P${String(id).padStart(2,'0')}`;
-function emptyScene(){return {label:'未计算',result_status:'waiting',buses:[],lines:[],trafos:[],partitions:[],microgrids:[],layers:{},summary:{}};}
+function emptyScene(){return {label:'未计算',result_status:'waiting',buses:[],lines:[],trafos:[],partitions:[],microgrids:[],lv_clusters:[],layers:{},summary:{}};}
 function element(kind,id){return kind==='bus' ? nodes.get(id) : edgeLookup.get(`${kind}:${id}`);}
 function largeScene(){return state.scene.buses.length>20000&&state.scene.areas?.length>0;}
 function overview(){return largeScene()&&!state.focusArea;}
+function hasLvClusters(){return (state.scene.lv_clusters?.length||0)>0;}
+function hierarchicalLarge(){return state.scene.buses.length>20000&&hasLvClusters()&&!largeScene();}
+function lvOverview(){return hierarchicalLarge()&&!state.lvClusterFocus&&!state.microgridFocus&&!state.expandAllLv;}
+function largeFullView(){return visibleBuses.length>20000&&!overview();}
 function rebuildIndex(){
   nodes=new Map(state.scene.buses.map(b=>[b.id,b]));edgeLookup=new Map();areaNodes=new Map();areaEdges=new Map();analysisEdges=null;
+  lvClusters=new Map((state.scene.lv_clusters||[]).map(c=>[c.id,c]));lvClusterBuses=new Map();lvClusterLines=new Map();lvClusterTrafos=new Map();
+  for(const cl of state.scene.lv_clusters||[]){lvClusterBuses.set(cl.id,[]);lvClusterLines.set(cl.id,[]);lvClusterTrafos.set(cl.id,[]);}
   for(const area of state.scene.areas||[]){areaNodes.set(area.id,[]);areaEdges.set(area.id,{lines:[],trafos:[]});}
-  for(const b of state.scene.buses)areaNodes.get(b.area_id)?.push(b);
+  for(const b of state.scene.buses){areaNodes.get(b.area_id)?.push(b);if(b.lv_cluster_id)lvClusterBuses.get(b.lv_cluster_id)?.push(b);}
   for(const [kind,edges] of [['line',state.scene.lines],['trafo',state.scene.trafos]])for(const e of edges){
     e.kind=kind;edgeLookup.set(`${kind}:${e.id}`,e);
     const area=nodes.get(e.from)?.area_id;
     if(area&&area===nodes.get(e.to)?.area_id)areaEdges.get(area)?.[kind==='line'?'lines':'trafos'].push(e);
+    if(e.lv_cluster_id)(kind==='line'?lvClusterLines:lvClusterTrafos).get(e.lv_cluster_id)?.push(e);
   }
   interties=state.scene.lines.filter(e=>e.is_intertie);
   indexTrace();
   if(!state.scene.microgrids.some(m=>m.id===state.microgridFocus))state.microgridFocus=null;
+  if(!lvClusters.has(state.lvClusterFocus))state.lvClusterFocus=null;
   if(!largeScene()||!areaNodes.has(state.focusArea))state.focusArea=null;
+  if(!hierarchicalLarge())state.expandAllLv=false;
   const selector=$('areaSelect');selector.replaceChildren(new Option('全部区域 · 互联总览',''));
   for(const area of state.scene.areas||[])selector.add(new Option(`${area.label} · ${fmt(area.bus_count,0)} 母线`,area.id));
+  const lvSelect=$('lvClusterSelect');
+  if(lvSelect){
+    lvSelect.replaceChildren(new Option(`全景骨干 · 聚合全部台区（${fmt(lvClusters.size,0)} 个）`,''));
+    for(const cl of [...(state.scene.lv_clusters||[])].sort((a,b)=>b.bus_count-a.bus_count)){
+      const vTxt=cl.min_vm!=null?` · Vmin ${fmt(cl.min_vm,3)} pu`:'';
+      lvSelect.add(new Option(`${cl.name} · ${fmt(cl.bus_count,0)} 母线${vTxt}`,cl.id));
+    }
+  }
   syncView();
 }
 function syncView(){
   const focus=largeScene()&&state.focusArea;
   const mg=state.scene.microgrids.find(m=>m.id===state.microgridFocus);
+  const cl=!mg&&state.lvClusterFocus?lvClusters.get(state.lvClusterFocus):null;
   const mgNodes=mg?new Set([mg.pcc_bus,...mg.internal_buses]):null;
-  visibleBuses=mg?state.scene.buses.filter(b=>mgNodes.has(b.id)):focus?areaNodes.get(focus):state.scene.buses;
-  visibleLines=mg?state.scene.lines.filter(e=>mg.internal_branch_ids.includes(e.id)):focus?areaEdges.get(focus).lines:state.scene.lines;
-  visibleTrafos=mg?state.scene.trafos.filter(e=>e.id===mg.interface_branch_id):focus?areaEdges.get(focus).trafos:state.scene.trafos;
+  if(mg){
+    visibleBuses=state.scene.buses.filter(b=>mgNodes.has(b.id));
+    visibleLines=state.scene.lines.filter(e=>mg.internal_branch_ids.includes(e.id));
+    visibleTrafos=state.scene.trafos.filter(e=>e.id===mg.interface_branch_id);
+  }else if(cl){
+    const parents=(cl.hv_buses||[]).map(id=>nodes.get(id)).filter(Boolean);
+    visibleBuses=[...parents,...(lvClusterBuses.get(cl.id)||[])];
+    visibleLines=lvClusterLines.get(cl.id)||[];
+    visibleTrafos=lvClusterTrafos.get(cl.id)||[];
+  }else if(focus){
+    visibleBuses=areaNodes.get(focus);
+    visibleLines=areaEdges.get(focus).lines;
+    visibleTrafos=areaEdges.get(focus).trafos;
+  }else if(lvOverview()){
+    visibleBuses=state.scene.buses.filter(b=>b.voltage_tier!=='lv');
+    visibleLines=state.scene.lines.filter(e=>!e.is_lv_internal);
+    visibleTrafos=state.scene.trafos.filter(e=>!e.is_lv_internal&&!e.is_lv_trafo);
+  }else{
+    visibleBuses=state.scene.buses;
+    visibleLines=state.scene.lines;
+    visibleTrafos=state.scene.trafos;
+  }
   $('clearMicrogridFocus').hidden=!mg;
+  if($('clearLvFocus'))$('clearLvFocus').hidden=!cl;
   $('areaControl').hidden=!largeScene();$('areaSelect').value=state.focusArea||'';
+  if($('lvControl')){$('lvControl').hidden=!hierarchicalLarge();$('lvClusterSelect').value=state.lvClusterFocus||'';$('expandAllLvToggle').checked=state.expandAllLv;}
+  if($('lvLegend'))$('lvLegend').hidden=!hasLvClusters();
   const s=state.scene;
-  $('mapMeta').textContent=mg?`${mg.name} / PCC ${mg.pcc_name} · ${mg.internal_buses.length} 个内部母线 + 配网 PCC · ${visibleLines.length+visibleTrafos.length} 支路`:`${fmt(s.buses.length,0)} 母线 / ${fmt(s.lines.length+s.trafos.length,0)} 支路 · ${overview()?'区域总览，点击区域展开':focus?`${focus} 区 ${fmt(visibleBuses.length,0)} 母线，跨区联络见总览`:'拖动平移 / 滚轮缩放'}`;
+  $('mapMeta').textContent=mg?`${mg.name} / PCC ${mg.pcc_name} · ${mg.internal_buses.length} 个内部母线 + 配网 PCC · ${visibleLines.length+visibleTrafos.length} 支路`
+    :cl?`${cl.name} · ${fmt(cl.bus_count,0)} 个 0.4 kV 低压母线 / ${fmt(visibleLines.length+visibleTrafos.length,0)} 支路 · 点击“返回全景总览”退出下钻`
+    :lvOverview()?`全网 ${fmt(s.buses.length,0)} 母线参与计算 · 当前总览：${fmt(s.layers.main_bus_count||0,0)} 主网 + ${fmt(s.layers.mv_bus_count||0,0)} 中压 + ${s.microgrids.length} 微网 + ${fmt(lvClusters.size,0)} 低压台区聚合点（点击台区下钻）`
+    :`${fmt(s.buses.length,0)} 母线 / ${fmt(s.lines.length+s.trafos.length,0)} 支路 · ${overview()?'区域总览，点击区域展开':focus?`${focus} 区 ${fmt(visibleBuses.length,0)} 母线，跨区联络见总览`:'拖动平移 / 滚轮缩放'}`;
 }
 function focusArea(id){state.focusArea=id||null;syncView();updateVisibleFlows();fit();}
+function focusLvCluster(id){state.microgridFocus=null;state.lvClusterFocus=id||null;if(id)state.expandAllLv=false;syncView();updateVisibleFlows();if(id){const cl=lvClusters.get(id);if(cl)state.selected={kind:'bus',id:cl.lv_root_bus};renderSelection();}fit();}
 function setScene(payload,source){const same=state.scene.buses.length===payload.scenario.buses.length&&state.scene.buses.every((b,i)=>b.name===payload.scenario.buses[i].name&&b.kv===payload.scenario.buses[i].kv);state.scene=payload.scenario;state.layout=payload.layout;state.source=source;rebuildIndex();if(state.selected&&!element(state.selected.kind,state.selected.id))state.selected=null;render();resize();if(!same)fit();}
 let pendingLogRows=[],logFrame=null;
 function flushLogs(){
@@ -92,6 +136,7 @@ function renderSelection(){
     $('detailTag').textContent=item.layer==='microgrid'?'微网内部母线':item.connected_microgrid_id?'配网 / 微网 PCC':item.layer==='main'?'主网母线':'配网母线';
     rows=[['母线 / 电压等级',`${item.id} / ${fmt(item.kv)} kV · ${busTypeLabel(item.type)}`],['所属计算域',item.partition_id?partLabel(item.partition_id):'主网 / 协调器'],['求解角色',item.solver_role==='coordinator'?'主网协调变量':item.is_boundary?'分区边界节点':'分区内部节点'],['相邻计算域',[...(item.neighbor_partition_ids||[]).map(partLabel),...(item.has_main_interface?['主网']:[])].join('、')||'无跨区连接'],['电压幅值',`${fmt(item.vm,6)} pu`],['电压相角',`${fmt(item.va,5)}°`],[iterative?'组有功净注入':'有功净注入',`${fmt(item.p,4)} MW`],[iterative?'组无功净注入':'无功净注入',`${fmt(item.q,4)} Mvar`]];
     if(item.microgrid_name)rows.push(['关联微网',`${item.microgrid_name} · 微网子系统`]);
+    if(item.lv_cluster_id){const cl=lvClusters.get(item.lv_cluster_id);if(cl)rows.push(['所属低压台区',`${cl.name}（${fmt(cl.bus_count,0)} 母线）`]);}
     if(item.layer==='microgrid')rows.push(['参数来源','DAT 设备卡片'],['光伏 / 储能控制','并网 PQ 给定']);
     if(item.merged_group_count>1)rows.push(['理想连接合并节点数',String(item.merged_group_count)]);
   }else{
@@ -113,7 +158,17 @@ function render(){
   $('partitionKpi').textContent=s.buses.length?`${q.converged||0} / ${q.parts||0}`:'—';
   const recorded=state.run;
   $('partitionSub').textContent=recorded?.algorithm==='partitioned-nr'?`${recorded.workers} 个 CPU 线程 · ${recorded.boundary_iterations} 轮边界协调`:recorded?.partition_check==='not requested'?'普通全网算法；未另做局部校核':selected?'等待本次求解':'上传后计算分区';
-  $('mainCount').textContent=s.layers.main_bus_count||0;$('interfaceCount').textContent=s.layers.interface_trafo_count||0;$('distributionCount').textContent=q.distribution_parts||0;$('microCount').textContent=s.microgrids.length;
+  $('mainCount').textContent=s.layers.main_bus_count||0;$('interfaceCount').textContent=s.layers.interface_trafo_count||0;
+  if(hasLvClusters()){
+    if($('distLayerLabel'))$('distLayerLabel').textContent='中压配网';
+    $('distributionCount').textContent=fmt(s.layers.mv_bus_count||0,0);
+    if($('lvLayerBtn')){$('lvLayerBtn').hidden=false;$('lvCount').textContent=fmt(lvClusters.size,0);}
+  }else{
+    if($('distLayerLabel'))$('distLayerLabel').textContent='配网分区';
+    $('distributionCount').textContent=q.distribution_parts||0;
+    if($('lvLayerBtn'))$('lvLayerBtn').hidden=true;
+  }
+  $('microCount').textContent=s.microgrids.length;
   syncView();
   $('mapEmpty').hidden=!!s.buses.length;
   $('mapEmpty').textContent=selected?`已选择 ${selected.label} 运行断面，点击“运行潮流校核”生成拓扑与结果`:state.dataset?'数据集已上传，请先选择本次计算时刻':'请先上传数据文件夹或压缩包（内含 DAT）';
@@ -166,6 +221,10 @@ function renderAnalysis(){
   const storedRun=r;
   $('partitionExplain').textContent=storedRun?.algorithm==='partitioned-nr'?'各分区并行消元 → 交流边界方程协调 → 电压修正回传':storedRun?.partition_check==='not requested'?'本次使用全网算法；未追加固定边界局部校核':'现场运行后显示本次分区求解记录';
   metrics('runRecord',r?[['求解算法',r.algorithm_label],['牛顿迭代次数',String(r.iterations)],['边界协调轮数',String(r.boundary_iterations||0)],['CPU 计算线程',String(r.workers||1)],['最终残差 MVA',exp(r.residual_mva)],['数值求解耗时（含结构准备）',`${fmt(r.solver_ms,2)} ms`],['页面总用时（含排队与传输）',state.clientElapsedMs===null?'—':`${(state.clientElapsedMs/1000).toFixed(3)} s`],['后端建模与计算（含数值求解）',`${fmt(r.total_ms,2)} ms`],['分区失败',String(r.partition_failed)],['开始时间',new Date(r.started_at).toLocaleString('zh-CN')],['结束时间',new Date(r.completed_at).toLocaleString('zh-CN')],['数据集',r.dataset_name||'—'],['计算时刻／断面',r.snapshot_label||'—'],['微网子系统',r.microgrid_count?`${r.microgrid_count} 个`:'无'],['输入范围',r.reference_file_count?`所选 DAT；${r.reference_file_count} 份 Excel 仅保存，未接入模型`:'所选 DAT'],['本次输入',r.source_name],['输入 SHA-256（求解前后相同）',r.source_sha256,true]]:[['结果来源',state.source],['现场计算',selectedSnapshot()?'点击运行开始新任务':state.dataset?'请先选择计算时刻':'请先上传原始数据集文件夹']]);
+  if(Number.isFinite(r?.model_parse_ms)){
+    const row=traceText($('runRecord'),'div','','detail-metric');traceText(row,'span','模型解析耗时');traceText(row,'strong',`${fmt(r.model_parse_ms,2)} ms`);
+    row.title='从读取模型文件到解析设备并校核卡片格式，不含上传、分区、潮流求解和页面绘图。';
+  }
   const timing=timingBreakdown();if(timing)for(const [label,ms] of timing.rows){const row=traceText($('runRecord'),'div','','detail-metric');traceText(row,'span',label);traceText(row,'strong',`${ms.toFixed(1)} ms`);}
   $('runRecordTag').textContent=r?'本次现场运行':selectedSnapshot()?'等待运行':state.dataset?'等待选择时刻':'等待上传';
   if(r?.impedance_policy){const row=document.createElement('div');row.className='detail-metric wide';traceText(row,'span','阻抗基准设置');traceText(row,'strong',r.impedance_policy.label);$('runRecord').append(row);}
@@ -210,10 +269,29 @@ function pagedRows(rows,pageSize,key){
 }
 function screen(id){const p=state.layout[String(id)]||[0,0];return {x:state.offset.x+p[0]*state.scale,y:state.offset.y-p[1]*state.scale};}
 function areaScreen(id){const p=state.scene.areas.find(a=>a.id===id).center;return {x:state.offset.x+p[0]*state.scale,y:state.offset.y-p[1]*state.scale};}
+function lvClusterScreen(cl){const p=cl.center||state.layout[String(cl.lv_root_bus)]||[0,0];return {x:state.offset.x+p[0]*state.scale,y:state.offset.y-p[1]*state.scale};}
 function resize(){const box=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;if(size.w&&size.h&&box.width&&box.height){state.offset.x+=(box.width-size.w)/2;state.offset.y+=(box.height-size.h)/2;}size={w:box.width,h:box.height};canvas.width=Math.round(size.w*dpr);canvas.height=Math.round(size.h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);requestDraw();}
-function fit(){const pts=overview()?state.scene.areas.map(a=>a.center):visibleBuses.map(b=>state.layout[String(b.id)]).filter(Boolean);if(!pts.length)return;let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;for(const [x,y] of pts){minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);}state.scale=Math.min(Math.max(size.w-70,20)/Math.max(maxX-minX,1e-8),Math.max(size.h-96,20)/Math.max(maxY-minY,1e-8));state.offset={x:(size.w-(minX+maxX)*state.scale)/2,y:(size.h+(minY+maxY)*state.scale)/2+6};requestDraw();}
-function busVisible(b){return b.layer==='microgrid'?state.layers.microgrid:b.connected_microgrid_id&&state.layers.microgrid?true:b.layer==='main'?state.layers.main:state.layers.distribution||(b.is_boundary&&state.layers.interface);}
-function edgeVisible(e){return [e.from_layer,e.to_layer].includes('microgrid')?state.layers.microgrid:e.from_layer!==e.to_layer?state.layers.interface:e.from_layer==='main'?state.layers.main:state.layers.distribution;}
+function fit(){const pts=overview()?state.scene.areas.map(a=>a.center):[...visibleBuses.map(b=>state.layout[String(b.id)]),...(lvOverview()&&state.layers.lv?(state.scene.lv_clusters||[]).map(c=>c.center):[])].filter(Boolean);if(!pts.length)return;let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;for(const [x,y] of pts){minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);}state.scale=Math.min(Math.max(size.w-70,20)/Math.max(maxX-minX,1e-8),Math.max(size.h-96,20)/Math.max(maxY-minY,1e-8));state.offset={x:(size.w-(minX+maxX)*state.scale)/2,y:(size.h+(minY+maxY)*state.scale)/2+6};requestDraw();}
+function busVisible(b){
+  if(b.layer==='microgrid')return state.layers.microgrid;
+  if(b.connected_microgrid_id&&state.layers.microgrid)return true;
+  if(b.layer==='main')return state.layers.main;
+  if(hasLvClusters()&&b.voltage_tier==='lv')return state.layers.lv||state.lvClusterFocus===b.lv_cluster_id;
+  return state.layers.distribution||(b.is_boundary&&state.layers.interface);
+}
+function edgeVisible(e){
+  if([e.from_layer,e.to_layer].includes('microgrid'))return state.layers.microgrid;
+  if(e.from_layer!==e.to_layer)return state.layers.interface;
+  if(e.from_layer==='main')return state.layers.main;
+  if(hasLvClusters()&&(e.is_lv_internal||e.is_lv_trafo))return state.layers.lv||state.lvClusterFocus===e.lv_cluster_id;
+  return state.layers.distribution;
+}
+function lvClusterColor(cl){
+  if(state.color==='vm')return cl.min_vm==null?'#acbac6':cl.min_vm<.95||(cl.max_vm!=null&&cl.max_vm>1.05)?'#ce5969':cl.min_vm<.98?'#c99e45':'#43a389';
+  if(state.color==='loading')return cl.max_loading==null?'#8ba4b8':cl.max_loading>100?'#cf6471':cl.max_loading>80?'#c6a159':'#4ea08c';
+  if(state.color==='voltage')return '#7f6fb5';
+  return colors[((cl.primary_partition_id||1)-1)%colors.length];
+}
 function nodeColor(b){if(state.color==='vm')return b.vm==null?'#acbac6':b.vm<.95||b.vm>1.05?'#ce5969':b.vm<.98?'#c99e45':'#43a389';if(state.color==='voltage')return b.kv>=200?'#ce7f65':b.kv>=100?'#bba24d':b.kv>=35?'#3289bb':b.kv>=10?'#4aa28c':'#9a82bc';return b.layer==='microgrid'?'#9671bb':b.layer==='main'?'#267cb8':colors[((b.partition_id||1)-1)%colors.length];}
 function setFlow(enabled){state.flow=enabled;$('flowToggle').checked=enabled;requestDraw();}
 function branchCurrent(e){
@@ -294,18 +372,48 @@ function draw(now=performance.now()){
   }
   if(state.flow){for(const {e,a,b,current,active} of currents)if(drawCurrent(e,a,b,now,current,active))flowStats.animated++;}
   ctx.globalAlpha=1;
+  if(lvOverview()&&state.layers.lv){
+    for(const cl of s.lv_clusters||[]){
+      const cPos=lvClusterScreen(cl),hvPos=cl.hv_bus!=null?points.get(cl.hv_bus):null;
+      if(hvPos&&state.layers.distribution){ctx.strokeStyle='#a8bfd0';ctx.lineWidth=.75;ctx.globalAlpha=.75;ctx.beginPath();ctx.moveTo(hvPos.x,hvPos.y);ctx.lineTo(cPos.x,cPos.y);ctx.stroke();}
+      const r=2.8+Math.min(3.4,Math.sqrt(cl.bus_count)/6),col=lvClusterColor(cl);
+      ctx.globalAlpha=.92;ctx.fillStyle='#f4f9fd';ctx.strokeStyle=col;ctx.lineWidth=1.35;
+      ctx.beginPath();ctx.arc(cPos.x,cPos.y,r,0,Math.PI*2);ctx.fill();ctx.stroke();
+      ctx.fillStyle=col;ctx.beginPath();ctx.arc(cPos.x,cPos.y,Math.max(1.2,r*.42),0,Math.PI*2);ctx.fill();
+      if(state.labels&&state.scale>520){ctx.fillStyle='#4a6d85';ctx.font='9px system-ui';ctx.fillText(`${cl.id} (${cl.bus_count})`,cPos.x+r+3,cPos.y+3);}
+    }
+    ctx.globalAlpha=1;
+  }
+  if(state.lvClusterFocus){
+    const cl=lvClusters.get(state.lvClusterFocus);
+    for(const hv of cl?.hv_buses||[]){const p=points.get(hv);if(!p)continue;ctx.strokeStyle='#267cb8';ctx.fillStyle='#267cb818';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(p.x,p.y,8,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.fillStyle='#1f6391';ctx.font='600 10px system-ui';ctx.fillText(`${nodes.get(hv)?.name||''} · 上级中压`,p.x+10,p.y+3);}
+  }
   if(state.layers.microgrid){for(const mg of s.microgrids){const p=points.get(mg.pcc_bus);if(!p)continue;ctx.strokeStyle='#9975c1';ctx.fillStyle='#9a77c317';ctx.lineWidth=1.3;ctx.beginPath();ctx.arc(p.x,p.y,7,0,Math.PI*2);ctx.fill();ctx.stroke();if(state.labels){ctx.fillStyle='#8663b3';ctx.font='9px system-ui';ctx.fillText(mg.name,p.x+10,p.y+9);}}}
   const status=state.flow?`${state.running?'计算中':'结果电流示意'} · ${flowStats.animated} 条支路`:state.scene.buses.length?`电流动画已停止 · ${flowStats.eligible} 条有流支路`:'等待计算电流';
   if($('flowStatus').textContent!==status)$('flowStatus').textContent=status;
 }
-function animation(now){if((state.running||state.flow||trace.playing)&&now-lastFrame>=32){draw(now);lastFrame=now;}requestAnimationFrame(animation);}
+function animation(now){
+  // Large full-network views repaint on real updates. Avoid continuously
+  // redrawing all branches while importing the final calculation result.
+  const dense=largeFullView();
+  if((state.flow||trace.playing||(state.running&&!dense))&&now-lastFrame>=(dense?300:32)){
+    draw(now);lastFrame=now;
+  }
+  requestAnimationFrame(animation);
+}
 function select(kind,id){
   state.selected={kind,id};
-  if(largeScene()){const item=element(kind,id),area=kind==='bus'?item?.area_id:item?.is_intertie?null:nodes.get(item?.from)?.area_id;if(area!==state.focusArea)focusArea(area);}
+  const item=element(kind,id);
+  if(largeScene()){const area=kind==='bus'?item?.area_id:item?.is_intertie?null:nodes.get(item?.from)?.area_id;if(area!==state.focusArea)focusArea(area);}
+  if(hierarchicalLarge()&&!state.expandAllLv){
+    const cid=item?.lv_cluster_id||(kind!=='bus'?(nodes.get(item?.from)?.lv_cluster_id||nodes.get(item?.to)?.lv_cluster_id):null);
+    if(cid&&state.lvClusterFocus!==cid){state.microgridFocus=null;state.lvClusterFocus=cid;syncView();updateVisibleFlows();fit();}
+    else if(!cid&&state.lvClusterFocus&&!(lvClusters.get(state.lvClusterFocus)?.hv_buses||[]).includes(id)){state.lvClusterFocus=null;syncView();updateVisibleFlows();fit();}
+  }
   renderSelection();requestDraw();
 }
 function focusMicrogrid(mg){
-  state.microgridFocus=mg.id;syncView();
+  state.lvClusterFocus=null;state.microgridFocus=mg.id;syncView();
   select('bus',mg.internal_buses[0]);activateTab('topology');
   requestAnimationFrame(()=>{
     resize();
@@ -322,6 +430,11 @@ function pick(x,y){
     for(const area of state.scene.areas){const p=areaScreen(area.id);if(Math.hypot(x-p.x,y-p.y)<15){focusArea(area.id);return;}}
     if(state.layers.main){let nearest=null,distance=7;for(const e of interties){const d=segmentDistance(x,y,areaScreen(nodes.get(e.from).area_id),areaScreen(nodes.get(e.to).area_id));if(d<distance){nearest=e;distance=d;}}if(nearest)select('line',nearest.id);}
     return;
+  }
+  if(lvOverview()&&state.layers.lv){
+    let bestCluster=null,bestDist=11;
+    for(const cl of state.scene.lv_clusters||[]){const p=lvClusterScreen(cl),d=Math.hypot(x-p.x,y-p.y);if(d<bestDist){bestDist=d;bestCluster=cl;}}
+    if(bestCluster){focusLvCluster(bestCluster.id);return;}
   }
   let closest=null,distance=10;
   for(const b of visibleBuses){if(!busVisible(b))continue;const p=screen(b.id),d=Math.hypot(x-p.x,y-p.y);if(d<distance){distance=d;closest={kind:'bus',id:b.id};}}
@@ -385,7 +498,7 @@ async function run(){
       if(!state.running||state.task!==task.task_id)return;
       try{
         const e=JSON.parse(message.data);if(e.message)addLog(e.message,e.type,e);
-        if(e.type==='network'){setScene(e,'本次计算 · 等待收敛');setFlow(true);stage('全网潮流求解中','节点电压跟随真实迭代更新');}
+        if(e.type==='network'){setScene(e,'本次计算 · 等待收敛');setFlow(!largeFullView());stage('全网潮流求解中','节点电压跟随真实迭代更新');}
         if(e.type==='phase'){
           setPhase(e.stage);stage(`第 ${e.iteration} 轮 · ${phaseNames[e.stage]}`,`${e.partition_count} 个分区 / ${e.workers} 个 CPU 线程 · ${e.interface_unknowns} 个边界未知量`);
         }
@@ -401,7 +514,7 @@ async function run(){
         }
         if(e.type==='completed'){
           stream.close();stream=null;
-          const result=await api(`/api/runs/${task.task_id}/result`);if(state.task!==task.task_id)return;
+          const result=await api(`/api/runs/${task.task_id}/result`,{timeoutMs:selectedSnapshot()?.bus_count>20000?60000:15000});if(state.task!==task.task_id)return;
           state.run=result.run;setScene(result,'本次现场计算结果');captureFinal();finish();
           const timing=timingBreakdown();$('timingBtn').disabled=!timing;
           $('timeSub').textContent=`后端 ${fmt(timing?.backend??result.run.total_ms,1)} ms（含求解 ${fmt(result.run.solver_ms,1)} ms）`;
@@ -444,13 +557,13 @@ function renderDataset(){
     traceText(button,'strong',item.label);button.title=`${item.filename} · ${fmt(item.bus_count,0)} 母线 / ${fmt(item.branch_count,0)} 支路${item.time?'':' · 未标注时刻'}`;
     button.onclick=()=>changeSnapshot(item.id);button.disabled=state.running||state.importing;$('snapshotChoices').append(button);
   }
-  $('snapshotHint').textContent=snapshot?`本次计算：${snapshot.label} · ${snapshot.filename} · ${fmt(snapshot.bus_count,0)} 母线 / ${fmt(snapshot.branch_count,0)} 支路`:'请选择本次计算时刻；各时刻属于上面同一套数据集。';
+  $('snapshotHint').textContent=snapshot?`本次计算：${snapshot.label} · ${snapshot.filename} · ${fmt(snapshot.bus_count,0)} 母线 / ${fmt(snapshot.branch_count,0)} 支路${Number.isFinite(snapshot.model_parse_ms)?` · 导入时模型解析 ${fmt(snapshot.model_parse_ms,2)} ms`:''}`:'请选择本次计算时刻；各时刻属于上面同一套数据集。';
   const references=counts.feeder_file_count+counts.catalog_file_count+counts.supplement_file_count;
   $('dataUsageNote').textContent=references?'本次求解读取所选时刻的 DAT。馈线 Excel 和目录属于本数据集，已按原文件保存；当前未接入潮流模型，与 DAT 的对应关系待核对。':'本数据集包含 DAT 运行断面；本次按所选 DAT 的原始参数计算。';
 }
 function changeSnapshot(id){
   if(!state.dataset||state.running||(id!=null&&!state.dataset.snapshots.some(s=>s.id===id)))return;
-  if(trace.viewing)restoreFinal();resetTrace();setFlow(false);$('replayDetails').open=false;state.snapshot=id;state.run=null;state.selected=null;state.activePartition=null;
+  if(trace.viewing)restoreFinal();resetTrace();setFlow(false);$('replayDetails').open=false;state.snapshot=id;state.run=null;state.selected=null;state.activePartition=null;state.microgridFocus=null;state.lvClusterFocus=null;state.expandAllLv=false;
   state.elementPage=0;state.partitionPage=0;state.search='';$('search').value='';$('elementSearch').value='';
   started=null;state.clientElapsedMs=null;$('timingBtn').disabled=true;$('timingDialog').close();$('timeKpi').textContent='—';$('timeSub').textContent='等待现场运行';$('timeSub').title='';$('runElapsed').textContent='页面用时 0.000 s';state.task=null;
   const snapshot=selectedSnapshot();
@@ -528,6 +641,9 @@ $('timingBtn').onclick=()=>{renderTiming();$('timingDialog').showModal();};$('cl
 $('elementSearch').oninput=()=>{state.elementPage=0;renderAnalysis();};$('search').oninput=e=>{state.search=e.target.value.trim();requestDraw();};$('colorSelect').onchange=e=>{state.color=e.target.value;requestDraw();};$('flowToggle').onchange=e=>setFlow(e.target.checked);$('labelToggle').onchange=e=>{state.labels=e.target.checked;requestDraw();};
 $('areaSelect').onchange=e=>focusArea(e.target.value);
 $('clearMicrogridFocus').onclick=()=>{state.microgridFocus=null;syncView();fit();};
+if($('clearLvFocus'))$('clearLvFocus').onclick=()=>focusLvCluster(null);
+if($('lvClusterSelect'))$('lvClusterSelect').onchange=e=>focusLvCluster(e.target.value);
+if($('expandAllLvToggle'))$('expandAllLvToggle').onchange=e=>{state.expandAllLv=e.target.checked;if(state.expandAllLv)state.lvClusterFocus=null;syncView();updateVisibleFlows();fit();};
 $('toggleLog').onclick=()=>{const panel=document.querySelector('.log-panel'),workspace=document.querySelector('.workspace'),collapsed=!panel.classList.contains('is-collapsed');panel.classList.toggle('is-collapsed',collapsed);workspace.classList.toggle('log-collapsed',collapsed);const button=$('toggleLog');button.setAttribute('aria-expanded',String(!collapsed));$('toggleLog').querySelector('.log-toggle-label').textContent=collapsed?'展开日志':'收起日志';button.title=collapsed?'展开实时计算日志':'收起实时计算日志';requestAnimationFrame(()=>{resize();requestDraw();});};
 $('search').onkeydown=e=>{if(e.key!=='Enter'||!state.search)return;const query=state.search.toLowerCase(),bus=state.scene.buses.find(b=>b.name.toLowerCase()===query||String(b.id)===query)||state.scene.buses.find(b=>b.name.toLowerCase().includes(query));if(bus){select('bus',bus.id);return;}const edge=[...state.scene.lines,...state.scene.trafos].find(e=>e.name.toLowerCase()===query)||[...state.scene.lines,...state.scene.trafos].find(e=>e.name.toLowerCase().includes(query));if(edge)select(edge.kind,edge.id);};
 for(const key of ['element','partition'])for(const [suffix,delta] of [['Prev',-1],['Next',1]])$(`${key}${suffix}`).onclick=()=>{state[`${key}Page`]+=delta;renderAnalysis();};

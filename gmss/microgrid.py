@@ -140,8 +140,14 @@ def materialize_microgrids(path, backup_dir=None, template=None):
 
 def attach_microgrid_metadata(text, buses, branches, base):
     """Annotate equipment already parsed from DAT; never append equipment."""
+    if MARKER not in text:
+        return
     lookup = {b['key']: i for i, b in enumerate(buses)}
-    occupied, ids = set(), set()
+    trafo_by_pair = {}
+    for edge in branches:
+        if edge['kind'] == 'T':
+            trafo_by_pair.setdefault((edge['from'], edge['to']), []).append(edge)
+    occupied, ids, member_mg = set(), set(), {}
     for line in text.splitlines():
         if not line.startswith(MARKER):
             continue
@@ -157,34 +163,45 @@ def attach_microgrid_metadata(text, buses, branches, base):
         occupied.update(members)
         for key in members:
             buses[lookup[key]]['microgrid_id'] = spec['id']
+            member_mg[key] = spec['id']
         inlet = (spec['bus_roles']['IN'], kv)
-        interface = [e for e in branches if e['kind'] == 'T' and e['from'] == pcc and e['to'] == inlet]
+        interface = trafo_by_pair.get((pcc, inlet), [])
         if len(interface) != 1:
             raise ValueError('DAT 微网接入变压器定义不唯一')
-        for edge in branches:
-            if (edge['from'] in members and edge['to'] in members) or edge is interface[0]:
-                edge['microgrid_id'] = spec['id']
         edge = interface[0]
+        edge['microgrid_id'] = spec['id']
         scale = base / spec['transformer_base_mva']
         edge.update(r=edge['input_r_pu'] * scale, x=edge['input_x_pu'] * scale,
                     impedance_base_mva=spec['transformer_base_mva'], impedance_scale=scale)
         buses[lookup[inlet]]['microgrid_spec'] = spec
+    for edge in branches:
+        mg_f = member_mg.get(edge['from'])
+        if mg_f is not None and mg_f == member_mg.get(edge['to']):
+            edge['microgrid_id'] = mg_f
 
 
 def microgrids_from_dat(buses, branches):
     """Use actual card P/Q, not annotation schedules, to report MG balance."""
+    specs = [bus['microgrid_spec'] for bus in buses if 'microgrid_spec' in bus]
+    if not specs:
+        return []
     lookup = {b['key']: i + 1 for i, b in enumerate(buses)}
+    edges_by_mg = {}
+    for edge in branches:
+        mg_id = edge.get('microgrid_id')
+        if mg_id is not None:
+            edges_by_mg.setdefault(mg_id, []).append(edge)
     systems = []
-    for bus in buses:
-        if 'microgrid_spec' not in bus:
-            continue
-        spec = deepcopy(bus['microgrid_spec'])
+    for raw_spec in specs:
+        spec = deepcopy(raw_spec)
         kv = spec['voltage_kv']
         keys = [(name, kv) for name in spec['bus_roles'].values()]
+        key_set = set(keys)
         indices = [lookup[key] for key in keys]
         pcc = (spec['pcc_name'], spec['pcc_kv'])
         inlet = (spec['bus_roles']['IN'], kv)
-        interface = next(e for e in branches if e['from'] == pcc and e['to'] == inlet)
+        mg_edges = edges_by_mg.get(spec['id'], branches)
+        interface = next(e for e in mg_edges if e['from'] == pcc and e['to'] == inlet)
         for device in spec['devices']:
             device['bus_id'] = lookup[(device['bus'], kv)]
             b = buses[device['bus_id'] - 1]
@@ -193,7 +210,7 @@ def microgrids_from_dat(buses, branches):
         members = [buses[i - 1] for i in indices]
         spec.update(pcc_bus=lookup[pcc], internal_buses=indices,
                     interface_branch_id=interface['source_line'],
-                    internal_branch_ids=[e['source_line'] for e in branches if e['from'] in keys and e['to'] in keys],
+                    internal_branch_ids=[e['source_line'] for e in mg_edges if e['from'] in key_set and e['to'] in key_set],
                     scheduled_load_mw=sum(b['load_p'] for b in members),
                     scheduled_load_q_mvar=sum(b['load_q'] for b in members),
                     scheduled_generation_mw=sum(b['gen_p'] for b in members),

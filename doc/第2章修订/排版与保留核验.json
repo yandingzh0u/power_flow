@@ -1,0 +1,263 @@
+{
+  "source": "/home/y/Desktop/power_flow/2026年度技术进展报告-课题1(1).docx",
+  "source_sha256": "3d27e0704c17d76d8f847d2ca9a53ececcc0d64801940f6c3ceacff38224125c",
+  "input_revision_sha256": "16e7165d4f5b75f6989d8d046365cde5e2232c732a6d5ca1625ee200ab9a1d00",
+  "output": "/home/y/Desktop/power_flow/2026年度技术进展报告-课题1(1)_第2章修订.docx",
+  "output_sha256": "580e9e30d2ee0f51db198ff2be8d6dc8f156f777aea6735967fd42559e8a548c",
+  "scope": [
+    "引言中本子任务的文献综述",
+    "第2章缩进、实验条件、标题级别及必要文字压缩",
+    "结论中本子任务的研究进展",
+    "本子任务参考文献与交叉引用",
+    "本子任务论文与专利表"
+  ],
+  "other_subtasks_and_existing_template_instructions_byte_identical": true,
+  "all_bytes_outside_authorized_patch_ranges_identical": true,
+  "changed_existing_package_parts": [
+    "word/document.xml"
+  ],
+  "all_comments_and_anchors_preserved": true,
+  "preserved_comment_count": 17,
+  "preserved_comment_marker_count": 51,
+  "styles_settings_metadata_headers_footers_byte_identical": true,
+  "figures": 4,
+  "chapter_tables": 3,
+  "appendix_tables": 2,
+  "display_equations_before_reduction": 32,
+  "display_equations": 16,
+  "display_equations_reduction_percent": 50,
+  "native_math_objects": 60,
+  "chapter_formulas_and_figure_xml_unchanged": true,
+  "chapter_table_data_unchanged": true,
+  "chapter_prose_first_line_indent_characters": 2,
+  "chapter_prose_indented_paragraphs": 179,
+  "reference_count": 18,
+  "word_REF_cross_reference_fields": 21,
+  "word_SEQ_reference_number_fields": 18,
+  "rendered_reference_hyperlinks_valid": 21,
+  "reference_metadata_verified": [
+    {
+      "number": 1,
+      "DOI": "10.1109/TPAS.1967.291823",
+      "title": "Power Flow Solution by Newton's Method",
+      "source": "https://api.crossref.org/works/10.1109/tpas.1967.291823"
+    },
+    {
+      "number": 2,
+      "DOI": "10.1109/TPAS.1974.293985",
+      "title": "Fast Decoupled Load Flow",
+      "source": "https://api.crossref.org/works/10.1109/tpas.1974.293985"
+    },
+    {
+      "number": 3,
+      "DOI": "10.1109/TSG.2014.2336810",
+      "title": "Master–Slave-Splitting Based Distributed Global Power Flow Method for Integrated Transmission and Distribution Analysis",
+      "source": "https://api.crossref.org/works/10.1109/tsg.2014.2336810"
+    },
+    {
+      "number": 4,
+      "DOI": "10.1109/PTC.2019.8810625",
+      "title": "Iteratively-Coupled Co-simulation Framework for Unbalanced Transmission-Distribution System",
+      "source": "https://api.crossref.org/works/10.1109/ptc.2019.8810625"
+    },
+    {
+      "number": 5,
+      "DOI": "10.1137/S1064827595287997",
+      "title": "A Fast and High Quality Multilevel Scheme for Partitioning Irregular Graphs",
+      "source": "https://api.crossref.org/works/10.1137/s1064827595287997"
+    },
+    {
+      "number": 6,
+      "DOI": "10.1016/j.tej.2012.09.013",
+      "title": "The U.S. Department of Energy's Microgrid Initiative",
+      "source": "https://api.crossref.org/works/10.1016/j.tej.2012.09.013"
+    },
+    {
+      "number": 7,
+      "DOI": "10.1109/TPWRS.2012.2195785",
+      "title": "A Novel and Generalized Three-Phase Power Flow Algorithm for Islanded Microgrids Using a Newton Trust Region Method",
+      "source": "https://api.crossref.org/works/10.1109/tpwrs.2012.2195785"
+    },
+    {
+      "number": 8,
+      "DOI": "10.1007/b105056",
+      "title": "The Schur Complement and Its Applications",
+      "source": "https://api.crossref.org/works/10.1007/b105056"
+    },
+    {
+      "number": 9,
+      "DOI": "10.1137/S0895479897317685",
+      "title": "An Asynchronous Parallel Supernodal Algorithm for Sparse Gaussian Elimination",
+      "source": "https://api.crossref.org/works/10.1137/s0895479897317685"
+    },
+    {
+      "number": 10,
+      "DOI": "10.1145/800195.805928",
+      "title": "Reducing the bandwidth of sparse symmetric matrices",
+      "source": "https://api.crossref.org/works/10.1145/800195.805928"
+    },
+    {
+      "number": 11,
+      "DOI": "10.1145/1024074.1024080",
+      "title": "Algorithm 836",
+      "source": "https://api.crossref.org/works/10.1145/1024074.1024080"
+    },
+    {
+      "number": 12,
+      "DOI": "10.1145/2833157.2833162",
+      "title": "Numba",
+      "source": "https://api.crossref.org/works/10.1145/2833157.2833162"
+    },
+    {
+      "number": 13,
+      "DOI": "10.1145/1465482.1465560",
+      "title": "Validity of the single processor approach to achieving large scale computing capabilities",
+      "source": "https://api.crossref.org/works/10.1145/1465482.1465560"
+    },
+    {
+      "number": 14,
+      "DOI": "10.1137/0909058",
+      "title": "Sparse Partial Pivoting in Time Proportional to Arithmetic Operations",
+      "source": "https://api.crossref.org/works/10.1137/0909058"
+    },
+    {
+      "number": 15,
+      "DOI": "10.1137/S0895479895291765",
+      "title": "A Supernodal Approach to Sparse Partial Pivoting",
+      "source": "https://api.crossref.org/works/10.1137/s0895479895291765"
+    },
+    {
+      "number": 16,
+      "DOI": "10.1109/TPAS.1981.316511",
+      "title": "A Load Flow Calculation Method for Ill-Conditioned Power Systems",
+      "source": "https://api.crossref.org/works/10.1109/tpas.1981.316511"
+    },
+    {
+      "number": 17,
+      "DOI": "10.1049/gtd2.13197",
+      "title": "Adaptive convergence enhancement strategies for Newton–Raphson power flow solutions in distribution networks",
+      "source": "https://api.crossref.org/works/10.1049/gtd2.13197"
+    },
+    {
+      "number": 18,
+      "DOI": "10.1109/TPWRS.2010.2051168",
+      "title": "MATPOWER: Steady-State Operations, Planning, and Analysis Tools for Power Systems Research and Education",
+      "source": "https://api.crossref.org/works/10.1109/tpwrs.2010.2051168"
+    }
+  ],
+  "appendix_papers": 2,
+  "appendix_patent_materials": 1,
+  "unverified_fields": [
+    "两篇论文的检索数据库",
+    "专利受理通知书日期"
+  ],
+  "layout": {
+    "font_resolution": "宋体 -> SimSun Regular，仅用于PDF导出，未嵌入Word",
+    "chapter_first_full_document_pdf_page": 8,
+    "chapter_last_full_document_pdf_page": 37,
+    "chapter_page_count": 30,
+    "full_document_page_count": 46,
+    "figures_with_captions_on_same_page": [
+      {
+        "chapter_page": 5,
+        "full_document_page": 12,
+        "caption": "图2-1 主配微电网电气耦合加权分区示意图",
+        "bbox": [
+          99.05000305175781,
+          392.5507507324219,
+          512.9000244140625,
+          687.4007568359375
+        ]
+      },
+      {
+        "chapter_page": 13,
+        "full_document_page": 20,
+        "caption": "图2-2 主配微电网跨区边界Schur 协调求解原理图",
+        "bbox": [
+          99.05000305175781,
+          78.60076904296875,
+          512.9000244140625,
+          373.4507751464844
+        ]
+      },
+      {
+        "chapter_page": 16,
+        "full_document_page": 23,
+        "caption": "图2-3 主配微电网分区并行计算与负载均衡调度流程图",
+        "bbox": [
+          99.05000305175781,
+          368.1007995605469,
+          512.9000244140625,
+          662.9508056640625
+        ]
+      },
+      {
+        "chapter_page": 28,
+        "full_document_page": 35,
+        "caption": "图2-4 微电网内部功率方程残差收敛曲线",
+        "bbox": [
+          99.05000305175781,
+          78.60076904296875,
+          512.9000244140625,
+          373.4507751464844
+        ]
+      }
+    ],
+    "chapter_2_preview_pages": 30,
+    "supplemental_preview_pages": 7,
+    "invalid_formula_or_reference_markers": [],
+    "visual_review": "专利信息表已检查，其他PDF页面文字一致，第2章仍为30页",
+    "introduction_page_count": 1
+  },
+  "latest_revision_scope": [
+    "仅更新附录表A-2的一行专利信息，共四个单元格"
+  ],
+  "latest_revision_unchanged_content": [
+    "所有正文及参考文献",
+    "论文成果表",
+    "其余附录文字",
+    "批注",
+    "图表和公式",
+    "字体、段落及行距设置"
+  ],
+  "latest_revision_only_listed_prose_paragraphs_changed": false,
+  "latest_revision_changed_chapter_prose_paragraphs": 0,
+  "all_18_references_actually_cited": true,
+  "reference_numbering_follows_first_appearance": true,
+  "introduction_paragraphs": 3,
+  "introduction_characters_with_citations_before": 2241,
+  "introduction_characters_with_citations_after": 520,
+  "introduction_reference_fields": 4,
+  "chapter_reference_fields": 17,
+  "latest_revision_only_four_patent_table_cells_changed": true,
+  "patent_public_record_verified": {
+    "patent_name": "一种面向数据异构的元素级顺序解耦联邦学习方法",
+    "source": "https://patents.google.com/patent/CN121562732A/zh",
+    "publication_number": "CN121562732A",
+    "publication_date": "2026-02-24",
+    "inventors": [
+      "杜甜",
+      "陈星延",
+      "王亚妃",
+      "王目",
+      "许长桥",
+      "刁恩茂"
+    ],
+    "applicant": "北京邮电大学",
+    "application_number": "202511734081.2",
+    "filing_date": "2025-11-24",
+    "acceptance_notice_date": null,
+    "date_note": "公开资料载明申请日，未提供受理通知书日期；表格明确注明日期性质。",
+    "table_values": [
+      "杜甜、陈星延、王亚妃、王目、许长桥、刁恩茂",
+      "北京邮电大学",
+      "202511734081.2",
+      "申请日：2025-11-24；受理日期待核实"
+    ],
+    "original_table_start_byte": 469862,
+    "original_table_end_byte": 476052,
+    "new_table_bytes": 6295,
+    "input_sha256": "16e7165d4f5b75f6989d8d046365cde5e2232c732a6d5ca1625ee200ab9a1d00",
+    "candidate_sha256": "580e9e30d2ee0f51db198ff2be8d6dc8f156f777aea6735967fd42559e8a548c"
+  }
+}

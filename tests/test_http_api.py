@@ -70,6 +70,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(dataset['label'], 'extracted')
         self.assertNotIn('bus_count', dataset)
         self.assertEqual([(s['label'],s['bus_count']) for s in dataset['snapshots']], [('13:00',2145),('20:00',2146)])
+        self.assertTrue(all(s['model_parse_ms'] > 0 for s in dataset['snapshots']))
         self.assertTrue(all('path' not in s for s in dataset['snapshots']))
         self.assertEqual(dataset['summary'], {'file_count':21,'snapshot_count':2,'feeder_file_count':18,
                                                'catalog_file_count':1,'supplement_file_count':0})
@@ -150,7 +151,11 @@ class HttpTests(unittest.TestCase):
         timing=run['service_timing']
         self.assertGreaterEqual(timing['queue_ms'],25)
         self.assertGreaterEqual(timing['execution_ms'],run['total_ms'])
-        self.assertLessEqual(run['solver_ms'],timing['execution_ms'])
+        self.assertGreater(run['model_parse_ms'],0)
+        self.assertLessEqual(run['model_parse_ms']+run['solver_ms'],run['total_ms'])
+        parse_event=next(event for event in events if 'model_parse_ms' in event)
+        self.assertEqual(parse_event['type'],'log')
+        self.assertEqual(parse_event['model_parse_ms'],run['model_parse_ms'])
         self.assertAlmostEqual(timing['queue_ms']+timing['execution_ms']+timing['persistence_ms'],timing['ready_ms'],places=7)
         self.assertEqual(events[-1]['run']['service_timing'],timing)
         self.assertEqual(json.loads((Path(self.directory.name)/'runs'/task['task_id']/'timing.json').read_text()),timing)

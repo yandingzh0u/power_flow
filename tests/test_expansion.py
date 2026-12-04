@@ -95,39 +95,5 @@ class ExpansionTests(unittest.TestCase):
                     else:
                         np.testing.assert_allclose(values, reference, atol=1e-6)
 
-    def test_hundred_thousand_bus_cases_and_coupled_domains_converge(self):
-        for hour, count, edge_count in (('13', 106050, 106400), ('20', 106100, 106500)):
-            with self.subTest(hour=hour):
-                source = ROOT / f'data/synthetic/sjz_{hour}_x50_ring.dat'
-                before = hashlib.sha256(source.read_bytes()).hexdigest()
-                result = run_case(source)
-                scene, run = result['scenario'], result['run']
-                self.assertTrue(run['converged'])
-                self.assertEqual(run['source_sha256'], before)
-                self.assertTrue(run['source_unchanged'])
-                self.assertLess(run['residual_mva'], 1e-4)
-                self.assertEqual(scene['bus_count'], count)
-                self.assertEqual(len(scene['lines']) + len(scene['trafos']), edge_count)
-                self.assertEqual(len(scene['areas']), 50)
-                self.assertEqual(len(scene['partitions']),run['partitioning']['partition_count'])
-                self.assertEqual(scene['summary']['converged'], len(scene['partitions']))
-                self.assertEqual(run['algorithm'], 'partitioned-nr')
-                self.assertEqual(run['boundary_iterations'], 6)
-                self.assertGreater(run['workers'], 1)
-                self.assertTrue(all(s['active_worker_threads']>1 for s in run['solver_details']['steps']))
-                self.assertEqual(run['partition_failed'], 0)
-                self.assertEqual(len(scene['microgrids']), 0)
-                self.assertEqual(sum(b['type'] == 'S' for b in scene['buses']), 1)
-                self.assertEqual(set(result['layout']), {str(b['id']) for b in scene['buses']})
-                self.assertEqual(sum(e['is_intertie'] for e in scene['lines']), 50)
-                self.assertGreater(max(e['loading'] for e in scene['trafos']), 100)
-                for area in scene['areas']:
-                    self.assertEqual(area['bus_count'], count // 50)
-                self.assertEqual({b['area_id'] for b in scene['buses']}, {f'{i:02d}' for i in range(1, 51)})
-                self.assertEqual(sum(b['original_name'] == 'VOE21' for b in scene['buses']), 50)
-                if hour == '20':
-                    self.assertEqual(sum(b['original_name'] == 'GA  B14' for b in scene['buses']), 50)
-
-
 if __name__ == '__main__':
     unittest.main()

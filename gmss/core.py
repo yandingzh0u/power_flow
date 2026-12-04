@@ -51,6 +51,8 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
             policy = event['impedance_policy']
             emit('log', {'message': f"阻抗基准设置：{policy['label']}；T 卡 R/X 换算倍率 {policy['transformer_scale']:g}；原始文件字节不变",
                          'impedance_policy': policy})
+            emit('log', {'message': f"模型解析耗时 {event['model_parse_ms']:.2f} ms（读取 DAT、解析设备及校核卡片格式）",
+                         'model_parse_ms': event['model_parse_ms']})
             context['parts'] = build_partitions(event)
             event['parts'] = context['parts']
             context['trace'] = IterationTrace(event, context['parts'])
@@ -131,7 +133,8 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before, '原始输入意外发生变化'
     payload['run'] = {'algorithm': algorithm, 'algorithm_label': ALGORITHMS[algorithm], 'converged': True,
                       'iterations': result['iterations'], 'residual_mva': result['original_bus_equation_residual_mva'],
-                      'solver_ms': solve_ms, 'total_ms': (time.perf_counter()-started)*1000,
+                      'model_parse_ms': result['model_parse_ms'], 'solver_ms': solve_ms,
+                      'total_ms': (time.perf_counter()-started)*1000,
                       'started_at': started_at, 'completed_at': datetime.now(timezone.utc).isoformat(),
                       'source_name': source.name, 'source_sha256': before, 'source_unchanged': True,
                       'partition_failed': sum(p['converged'] is False for p in context['parts']),
@@ -144,7 +147,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
                       'source_bus_count': result['source_bus_count'], 'source_branch_count': result['source_branch_count'],
                       'microgrid_template_sha256': [m['template_sha256'] for m in context['model']['microgrids']],
                       'microgrid_boundary_iterations': result['iterations'] if algorithm == 'partitioned-nr' and mg_states else 0,
-                      'timing_scope': 'solver includes domain plan and iteration callbacks; total includes DAT parsing, partitioning and display payloads',
+                      'timing_scope': 'model_parse_ms measures DAT reading, card parsing and validation; solver includes domain plan and iteration callbacks; total includes model parsing, partitioning and display payloads',
                       'impedance_policy': result['impedance_policy'],
                       'model_policy': result['impedance_policy']['label'] + '；网架、负荷及微网设备直接读取 DAT；不回写 Excel 负荷曲线'}
     if expansion:
