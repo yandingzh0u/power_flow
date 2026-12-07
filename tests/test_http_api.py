@@ -423,5 +423,30 @@ class HttpTests(unittest.TestCase):
         finally:
             service.retained_jobs=previous
 
+    def test_single_dat_solve_and_unified_export_json(self):
+        source = ROOT / 'datasets/shijiazhuang/13点sim2合并anony.dat'
+        raw = source.read_bytes()
+        # 1. Direct synchronous single-file endpoint: 1 DAT -> 1 JSON
+        req = Request(self.base + '/api/solve?algorithm=partitioned-nr&filename=sjz13.dat',
+                      data=raw, headers={'Content-Type': 'application/octet-stream'})
+        with urlopen(req, timeout=30) as resp:
+            self.assertEqual(resp.status, 200)
+            direct = json.load(resp)
+        self.assertEqual(direct['schema_version'], '1.0')
+        self.assertTrue(direct['run']['converged'])
+        self.assertEqual(len(direct['buses']), 2145)
+        self.assertEqual(len(direct['branches']), 2151)
+        self.assertNotIn('layout', direct)
+        self.assertTrue(direct['voltage_levels'] and direct['boundary_nodes'] and direct['boundary_ties'])
+
+        # 2. Async run + /export endpoint returns identical single-file JSON
+        dataset = self.upload_original('13')
+        task = self.submit_dataset(dataset, 'partitioned-nr')
+        self.assertEqual(self.events(task)[-1]['type'], 'completed')
+        exported = self.request(f"/api/runs/{task['task_id']}/export")
+        self.assertEqual(exported['summary']['bus_count'], 2145)
+        self.assertEqual(len(exported['buses']), len(direct['buses']))
+        self.assertAlmostEqual(exported['buses'][0]['vm_pu'], direct['buses'][0]['vm_pu'], places=10)
+
 
 if __name__=='__main__':unittest.main()

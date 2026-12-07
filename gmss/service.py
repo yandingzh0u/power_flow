@@ -9,14 +9,15 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import tempfile
 import threading
 import time
 import uuid
 
-from .core import ROOT, run_case
-from .raw_solver import parse_model
+from .core import ROOT, run_case, ALGORITHMS
+from .raw_solver import parse_model, DEFAULT_TRANSFORMER_BASE_MVA
 from .expansion import MARKER, read_expansion
-from .uploads import archive_files
+from .uploads import archive_files, MAX_FILE_BYTES
 
 
 def snapshot_metadata(filename):
@@ -278,8 +279,129 @@ class JobService:
                 return [json.loads(line) for line in source]
         return task['events']
 
+    def export_result(self, task):
+        return build_export_payload(self.result(task))
+
+    def solve_dat_bytes(self, filename, data, algorithm='partitioned-nr',
+                        transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
+        """Synchronous single-file solve: 1 DAT in -> 1 self-contained JSON out."""
+        if algorithm not in ALGORITHMS:
+            raise ValueError('请选择支持的潮流算法')
+        if not data or len(data) > MAX_FILE_BYTES:
+            raise ValueError('DAT 文件为空或超过 16 MiB 限制')
+        if data.startswith(MARKER.encode('ascii')):
+            raise ValueError('复制扩展算例已停用，请上传原始 DAT 数据')
+        safe_name = PurePosixPath(str(filename or 'input.dat').replace('\\', '/')).name
+        if not safe_name.lower().endswith('.dat'):
+            safe_name = f'{safe_name}.dat'
+
+        def _exec():
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / safe_name
+                path.write_bytes(data)
+                result = run_case(path, algorithm=algorithm, label=safe_name,
+                                  transformer_base_mva=transformer_base_mva)
+            return build_export_payload(result)
+
+        return self.executor.submit(_exec).result()
+
     def get(self, task_id):
         with self.lock:
             if task_id not in self.jobs:
                 raise KeyError('计算任务不存在或服务已重启')
             return self.jobs[task_id]
+
+
+def build_export_payload(result):
+    """Build one clean, self-contained JSON result file without UI layout bloat."""
+    scen = result['scenario']
+    bus_by_id = {b['id']: b for b in scen['buses']}
+    buses = [{
+        'id': b['id'], 'name': b['name'], 'kv': b['kv'], 'type': b['type'],
+        'layer': b['layer'], 'voltage_tier': b.get('voltage_tier'),
+        'partition_id': b['partition_id'], 'is_boundary': b['is_boundary'],
+        'solver_role': b.get('solver_role'),
+        'vm_pu': b['vm'], 'va_deg': b['va'],
+        'p_mw': b['p'], 'q_mvar': b['q'],
+        'load_mw': b['load_mw'], 'load_q_mvar': b['load_q_mvar'], 'sgen_mw': b['sgen_mw'],
+    } for b in scen['buses']]
+
+    branches = []
+    boundary_ties = []
+    for kind, items in (('L', scen['lines']), ('T', scen['trafos'])):
+        for e in items:
+            a, b = bus_by_id[e['from']], bus_by_id[e['to']]
+            row = {
+                'kind': kind, 'id': e['id'], 'name': e['name'],
+                'from': e['from'], 'to': e['to'],
+                'from_name': a['name'], 'from_kv': a['kv'],
+                'to_name': b['name'], 'to_kv': b['kv'],
+                'rate_mva': e['rate_mva'], 'r_pu': e['r_pu'], 'x_pu': e['x_pu'],
+                'tap': e['tap'], 'p_from_mw': e['p'], 'q_from_mvar': e['q'],
+                'p_to_mw': e['p_to'], 'q_to_mvar': e['q_to'],
+                'current_loading_percent': e['loading'],
+                'apparent_power_loading_percent': e.get('apparent_power_loading_percent'),
+                'is_cut_edge': e['is_cut_edge'],
+            }
+            branches.append(row)
+            if a['partition_id'] != b['partition_id']:
+                tie_cat = ('dist-mg' if ('microgrid' in (a['layer'], b['layer']))
+                           else 'main-dist' if (a['partition_id'] is None or b['partition_id'] is None)
+                           else 'dist-dist')
+                boundary_ties.append({
+                    'kind': kind, 'id': e['id'], 'name': e['name'],
+                    'from': e['from'], 'to': e['to'],
+                    'from_name': a['name'], 'from_kv': a['kv'],
+                    'to_name': b['name'], 'to_kv': b['kv'],
+                    'from_partition_id': a['partition_id'], 'to_partition_id': b['partition_id'],
+                    'tie_category': tie_cat,
+                    'p_from_mw': e['p'], 'q_from_mvar': e['q'],
+                    'current_loading_percent': e['loading'],
+                })
+
+    boundary_nodes = [{
+        'id': b['id'], 'name': b['name'], 'kv': b['kv'], 'type': b['type'],
+        'layer': b['layer'], 'partition_id': b['partition_id'],
+        'neighbor_partition_ids': b.get('neighbor_partition_ids', []),
+        'has_main_interface': b.get('has_main_interface', False),
+        'tie_count': len(b.get('interface_ids', [])),
+        'vm_pu': b['vm'], 'va_deg': b['va'],
+    } for b in scen['buses'] if b.get('interface_ids')]
+
+    partitions = [{
+        'id': p['id'], 'display_name': p['display_name'],
+        'subsystem_type': p.get('subsystem_type', 'distribution'),
+        'bus_count': len(p.get('internal_buses', [])),
+        'boundary_bus_count': len(p.get('boundary_internal_buses', p.get('boundary_buses', []))),
+        'neighbor_partition_ids': p.get('neighbor_partition_ids', []),
+        'has_main_interface': p.get('has_main_interface', False),
+        'converged': p.get('converged'),
+        'max_equation_residual_mva': p.get('max_equation_residual_mva'),
+        'iterations': p.get('iterations'),
+        'solve_mode': p.get('solve_mode'),
+    } for p in scen['partitions']]
+
+    return {
+        'schema_version': '1.0',
+        'run': result['run'],
+        'summary': {
+            'label': scen['label'],
+            'base_mva': scen['base_mva'],
+            'bus_count': scen['bus_count'],
+            'line_count': scen['line_count'],
+            'trafo_count': scen['trafo_count'],
+            'load_mw': scen['load_mw'],
+            'sgen_mw': scen['sgen_mw'],
+            'layers': scen['layers'],
+            'loading_summary': scen.get('loading_summary', {}),
+            **scen['summary'],
+        },
+        'voltage_levels': scen.get('voltage_levels', []),
+        'transformer_voltage_pairs': scen.get('transformer_voltage_pairs', []),
+        'buses': buses,
+        'branches': branches,
+        'partitions': partitions,
+        'boundary_nodes': boundary_nodes,
+        'boundary_ties': boundary_ties,
+        'microgrids': scen.get('microgrids', []),
+    }

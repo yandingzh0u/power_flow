@@ -1,6 +1,7 @@
 """One local HTTP server for the UI, folder uploads, jobs, and SSE logs."""
 from __future__ import annotations
 import argparse
+import base64
 from functools import partial
 import hashlib
 import gzip
@@ -97,6 +98,11 @@ class Handler(SimpleHTTPRequestHandler):
                     if task['status'] != 'completed':
                         return self.send_json(409, {'status':task['status']})
                     return self.send_json(200, self.service.result(task))
+                if parts[3] == 'export':
+                    if task['status'] != 'completed':
+                        return self.send_json(409, {'status':task['status']})
+                    return self.send_json(200, self.service.export_result(task),
+                                          f"powerflow-{task['id']}-result.json")
                 if parts[3] == 'trace':
                     # A plain HTTP download preserves full structured telemetry,
                     # even if the browser's visible log has been cleared.
@@ -119,6 +125,23 @@ class Handler(SimpleHTTPRequestHandler):
             if path == '/api/datasets/import-archive':
                 name = parse_qs(urlparse(self.path).query).get('name', [''])[0]
                 return self.send_json(201, {'dataset': self.service.import_archive(name, self.read_body(32 * 1024**2))})
+            if path == '/api/solve':
+                query = parse_qs(urlparse(self.path).query)
+                ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                if ctype == 'application/json':
+                    body = self.payload()
+                    filename = str(body.get('filename') or 'input.dat')
+                    raw = base64.b64decode(str(body.get('content_base64') or ''), validate=True)
+                    algorithm = str(body.get('algorithm') or 'partitioned-nr')
+                    tbase_raw = body.get('transformer_base_mva', 100.0)
+                else:
+                    filename = query.get('filename', ['input.dat'])[0]
+                    raw = self.read_body(16 * 1024**2)
+                    algorithm = query.get('algorithm', ['partitioned-nr'])[0]
+                    tbase_raw = query.get('transformer_base_mva', ['100'])[0]
+                tbase = None if (tbase_raw is None or str(tbase_raw).lower() in ('none', 'system', '')) else float(tbase_raw)
+                exported = self.service.solve_dat_bytes(filename, raw, algorithm=algorithm, transformer_base_mva=tbase)
+                return self.send_json(200, exported)
             payload = self.payload()
             if path == '/api/datasets/import':
                 return self.send_json(201, {'dataset':self.service.import_folder(payload.get('files'))})

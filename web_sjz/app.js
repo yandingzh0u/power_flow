@@ -179,10 +179,9 @@ function render(){
   $('microCount').textContent=s.microgrids.length;
   syncView();
   $('mapEmpty').hidden=!!s.buses.length;
-  $('mapEmpty').textContent=selected?`已选择 ${selected.label} 运行断面，点击“运行潮流校核”生成拓扑与结果`:state.dataset?'数据集已上传，请先选择本次计算时刻':'请先上传数据文件夹或压缩包（内含 DAT）';
+  $('mapEmpty').textContent=selected?`已选择 ${selected.label} 运行断面，点击“运行潮流校核”开始计算`:state.dataset?'DAT 已导入，请先选择本次计算时刻':'请先点击“＋ 选择 DAT 文件”导入算例';
   $('exportBtn').disabled=!state.run;
-  const hasModel=state.scene.buses.length>0;
-  for(const id of ['exportVoltageCsv','exportBoundaryNodesCsv','exportBoundaryTiesCsv','exportPartitionCsv'])if($(id))$(id).disabled=!hasModel;
+  if($('exportAnalysisBtn'))$('exportAnalysisBtn').disabled=!state.run;
   $('flowToggle').disabled=!s.buses.length;
   renderSelection();renderAnalysis();requestDraw();
 }
@@ -553,7 +552,7 @@ async function api(path,options={}){
   }catch(error){if(error.name==='AbortError')throw new Error('计算服务响应超时，请确认本地服务已启动后重试');throw error;}
   finally{clearTimeout(timeout);}
 }
-function disableControls(locked){const ready=!!selectedSnapshot();$('runBtn').disabled=locked||!ready;$('runBtn').title=ready?'使用所选计算时刻的 DAT 现场求解':state.dataset?'请先选择计算时刻':'请先上传数据集文件夹或压缩包';$('algorithmSelect').disabled=locked||!ready;$('uploadBtn').disabled=locked;$('archiveBtn').disabled=locked;document.querySelectorAll('.snapshot-option').forEach(button=>button.disabled=locked);}
+function disableControls(locked){const ready=!!selectedSnapshot();$('runBtn').disabled=locked||!ready;$('runBtn').title=ready?'使用所选 DAT 现场求解':state.dataset?'请先选择计算时刻':'请先选择 DAT 文件';$('algorithmSelect').disabled=locked||!ready;$('uploadBtn').disabled=locked;document.querySelectorAll('.snapshot-option').forEach(button=>button.disabled=locked);}
 function lockControls(locked){disableControls(locked);$('runText').textContent=locked?'正在计算…':'运行潮流校核';$('runIcon').textContent=locked?'◌':'▶';$('runIcon').className=locked?'spinner':'';}
 function updateElapsed(){
   if(!state.running||started===null)return;
@@ -703,46 +702,49 @@ function uploadDataset(body,path='/api/datasets/import',archive=false){
     xhr.send(body);
   });
 }
-async function importFolder(event,archive=false){
+async function importFiles(event){
   if(!event.target.files.length)return;
   if(state.running||state.importing){event.target.value='';return;}
   state.importing=true;disableControls(true);
   try{
-    const files=archive?[event.target.files[0]]:[...event.target.files].filter(f=>/\.(dat|xls|xlsx)$/i.test(f.name));
-    if(archive&&!/\.(zip|tar|tar\.gz|tgz)$/i.test(files[0].name))throw new Error('支持 ZIP、TAR、TAR.GZ 和 TGZ 压缩包');
-    if(!archive&&!files.some(f=>/\.dat$/i.test(f.name)))throw new Error('所选数据集文件夹中没有 DAT 运行断面');
+    const picked=[...event.target.files];
+    const isArchive=picked.length===1&&/\.(zip|tar|tar\.gz|tgz)$/i.test(picked[0].name);
+    const files=isArchive?picked:picked.filter(f=>/\.(dat|xls|xlsx)$/i.test(f.name));
+    if(!isArchive&&!files.some(f=>/\.dat$/i.test(f.name)))throw new Error('请选择有效的 .dat 潮流文件（或包含 .dat 的压缩包）');
     if(files.length>500)throw new Error('文件数量超过 500 个');
-    if(files.reduce((n,f)=>n+f.size,0)>32*1024**2||!archive&&files.some(f=>f.size>16*1024**2))throw new Error('上传总大小限 32 MiB，单个数据文件限 16 MiB');
+    if(files.reduce((n,f)=>n+f.size,0)>32*1024**2||!isArchive&&files.some(f=>f.size>16*1024**2))throw new Error('上传总大小限 32 MiB，单个 DAT 文件限 16 MiB');
     setUploadStatus('preparing','准备文件',`0 / ${files.length} 个文件`);
     await new Promise(requestAnimationFrame);
-    addLog(archive?`正在上传压缩包 ${files[0].name}，解包后作为 1 套数据集导入`:`正在上传 1 套数据集，共 ${files.length} 个 DAT / Excel 文件，保留原始字节`);
+    addLog(isArchive?`正在导入压缩包 ${files[0].name}`:`正在导入 ${files.length===1?files[0].name:`${files.length} 个 DAT 文件`}，保留原始字节`);
     const payload=[];
-    for(const file of archive?[]:files){
+    const rootName=files.length===1?files[0].name.replace(/\.dat$/i,''):`多断面_${files.length}文件`;
+    for(const file of isArchive?[]:files){
       setUploadStatus('preparing','准备文件',`${payload.length} / ${files.length} 个文件 · ${file.name}`);
       const bytes=new Uint8Array(await file.arrayBuffer());let raw='';
       for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
-      payload.push({path:file.webkitRelativePath||file.name,content:btoa(raw)});
+      payload.push({path:file.webkitRelativePath||`${rootName}/${file.name}`,content:btoa(raw)});
     }
-    const result=archive?await uploadDataset(files[0],`/api/datasets/import-archive?name=${encodeURIComponent(files[0].name)}`,true):await uploadDataset(JSON.stringify({files:payload}));
+    const result=isArchive?await uploadDataset(files[0],`/api/datasets/import-archive?name=${encodeURIComponent(files[0].name)}`,true):await uploadDataset(JSON.stringify({files:payload}));
     state.dataset=result.dataset;
     changeSnapshot(state.dataset.snapshots.length===1?state.dataset.snapshots[0].id:null);
     setUploadStatus('completed','导入完成',`${state.dataset.summary.file_count} 个文件 · ${state.dataset.snapshots.length} 个运行断面`,100);
-    addLog(`成功导入 1 套数据集：${state.dataset.label}，含 ${state.dataset.snapshots.length} 个运行断面。${selectedSnapshot()?'已选择唯一断面。':'请选择计算时刻。'}`,'completed');
-    if(state.dataset.files.some(f=>f.usage==='reference_only'))addLog('馈线表与目录属于本数据集；原文件已保存，当前不参与 DAT 潮流求解。');
+    addLog(`导入完成：${state.dataset.label}（${state.dataset.snapshots.length} 个运行断面）。${selectedSnapshot()?'已自动选中，点击“运行潮流校核”即可计算。':'请选择计算时刻。'}`,'completed');
   }catch(error){setUploadStatus('failed','导入失败',error.message,0);addLog(`导入失败：${error.message}`,'failed');}
   finally{state.importing=false;disableControls(false);event.target.value='';}
 }
 function download(name,text,type='text/plain;charset=utf-8'){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),500);}
-function toCSV(rows){const quote=v=>`"${String(v??'').replaceAll('"','""')}"`;return '\ufeff'+rows.map(r=>r.map(quote).join(',')).join('\n');}
-function exportPrefix(){return `${state.dataset?.id||'model'}_${(selectedSnapshot()?.time||selectedSnapshot()?.filename||'case').replaceAll(':','-')}`;}
-function exportCSV(){const rows=[['type','branch_id','input_dat_line','data_origin','name','from','to','rate_mva','p_from_mw','q_from_mvar','current_loading_percent','apparent_power_loading_percent','input_r_pu','input_x_pu','input_impedance_base_mva','impedance_scale','system_r_pu','system_x_pu','system_base_mva','model_assumption'],...[...state.scene.lines.map(e=>({...e,type:'L'})),...state.scene.trafos.map(e=>({...e,type:'T'}))].map(e=>[e.type,e.source_line,e.input_source_line,e.data_origin,e.name,nodes.get(e.from)?.name,nodes.get(e.to)?.name,e.rate_mva,e.p,e.q,e.loading,e.apparent_power_loading_percent,e.input_r_pu,e.input_x_pu,e.impedance_base_mva,e.impedance_scale,e.r_pu,e.x_pu,state.scene.base_mva,state.run.model_policy])];download(`${exportPrefix()}_powerflow.csv`,toCSV(rows),'text/csv;charset=utf-8');}
-function exportVoltageCSV(){const s=state.scene,rows=[['voltage_kv','bus_count','bus_ratio_pct','line_count','trafo_hv_count','trafo_connected_count','main_buses','distribution_buses','microgrid_buses'],...(s.voltage_levels||[]).map(v=>[v.kv,v.bus_count,v.bus_ratio_pct,v.line_count,v.trafo_hv_count,v.trafo_connected_count,v.main_buses,v.dist_buses,v.mg_buses]),['TOTAL',s.buses.length,100,s.lines.length,s.trafos.length,s.trafos.length,s.layers?.main_bus_count||0,s.layers?.distribution_bus_count||0,s.layers?.microgrid_bus_count||0]];download(`${exportPrefix()}_voltage_levels.csv`,toCSV(rows),'text/csv;charset=utf-8');}
-function exportBoundaryNodesCSV(){const rows=[['bus_id','bus_name','voltage_kv','bus_type','layer','domain','neighbor_domains','tie_count','vm_pu','va_deg'],...boundaryNodes.map(b=>[b.id,b.name,b.kv,busTypeLabel(b.type),b.layer,domainName(b.partition_id),[...(b.neighbor_partition_ids||[]).map(partLabel),...(b.has_main_interface?['主网协调域']:[])].join(';'),b.interface_ids.length,b.vm,b.va])];download(`${exportPrefix()}_boundary_nodes.csv`,toCSV(rows),'text/csv;charset=utf-8');}
-function exportBoundaryTiesCSV(){const rows=[['kind','branch_id','branch_name','from_bus','from_kv','to_bus','to_kv','from_domain','to_domain','tie_category','p_from_mw','q_from_mvar','current_loading_percent'],...boundaryTies.map(t=>[t.kind==='line'?'L':'T',t.edge.source_line,t.edge.name,t.a.name,t.a.kv,t.b.name,t.b.kv,domainName(t.a.partition_id),domainName(t.b.partition_id),tieTypeLabel(t.tieKind),t.edge.p,t.edge.q,t.edge.loading])];download(`${exportPrefix()}_boundary_ties.csv`,toCSV(rows),'text/csv;charset=utf-8');}
-function exportPartitionMembershipCSV(){const rows=[['bus_id','bus_name','voltage_kv','bus_type','layer','domain_id','domain_name','is_boundary','solver_role'],...state.scene.buses.map(b=>[b.id,b.name,b.kv,busTypeLabel(b.type),b.layer,b.partition_id??0,domainName(b.partition_id),b.is_boundary?1:0,b.solver_role])];download(`${exportPrefix()}_partition_membership.csv`,toCSV(rows),'text/csv;charset=utf-8');}
+function exportPrefix(){return `${state.dataset?.label||'powerflow'}_${(selectedSnapshot()?.time||selectedSnapshot()?.filename||'result').replaceAll(':','-')}`;}
+function exportUnifiedJSON(){
+  if(trace.viewing)restoreFinal();
+  if(state.task){
+    const a=document.createElement('a');
+    a.href=`/api/runs/${state.task}/export`;
+    a.download=`${exportPrefix()}_result.json`;
+    a.click();
+  }
+}
 $('datasetInfoBtn').onclick=()=>$('datasetDialog').showModal();$('closeDatasetInfo').onclick=()=>$('datasetDialog').close();
-$('runBtn').onclick=run;$('uploadBtn').onclick=()=>$('folderInput').click();$('folderInput').onchange=event=>importFolder(event);
-$('archiveBtn').onclick=()=>$('archiveInput').click();$('archiveInput').onchange=event=>importFolder(event,true);
+$('runBtn').onclick=run;$('uploadBtn').onclick=()=>$('datInput').click();$('datInput').onchange=event=>importFiles(event);
 $('timingBtn').onclick=()=>{renderTiming();$('timingDialog').showModal();};$('closeTiming').onclick=()=>$('timingDialog').close();
 $('elementSearch').oninput=()=>{state.elementPage=0;renderAnalysis();};$('search').oninput=e=>{state.search=e.target.value.trim();requestDraw();};$('colorSelect').onchange=e=>{state.color=e.target.value;requestDraw();};$('flowToggle').onchange=e=>setFlow(e.target.checked);$('labelToggle').onchange=e=>{state.labels=e.target.checked;requestDraw();};
 $('areaSelect').onchange=e=>focusArea(e.target.value);
@@ -756,11 +758,8 @@ for(const key of ['element','partition','boundaryNode','boundaryTie'])for(const 
 if($('boundaryNodeSearch'))$('boundaryNodeSearch').oninput=()=>{state.boundaryNodePage=0;renderAnalysis();};
 if($('boundaryTieSearch'))$('boundaryTieSearch').oninput=()=>{state.boundaryTiePage=0;renderAnalysis();};
 if($('boundaryTieType'))$('boundaryTieType').onchange=()=>{state.boundaryTiePage=0;renderAnalysis();};
-if($('exportVoltageCsv'))$('exportVoltageCsv').onclick=exportVoltageCSV;
-if($('exportBoundaryNodesCsv'))$('exportBoundaryNodesCsv').onclick=exportBoundaryNodesCSV;
-if($('exportBoundaryTiesCsv'))$('exportBoundaryTiesCsv').onclick=exportBoundaryTiesCSV;
-if($('exportPartitionCsv'))$('exportPartitionCsv').onclick=exportPartitionMembershipCSV;
-$('exportBtn').onclick=()=>{if(trace.viewing)restoreFinal();exportCSV();};$('clearLog').onclick=()=>{pendingLogRows=[];if(logFrame!==null)cancelAnimationFrame(logFrame);logFrame=null;$('log').replaceChildren();$('logCount').textContent=0;};$('downloadLog').onclick=()=>{if(state.task){const a=document.createElement('a');a.href=`/api/runs/${state.task}/trace`;a.download=`powerflow-${state.task}-trace.json`;a.click();}else download('sjz_session_log.json',JSON.stringify(state.log,null,2),'application/json');};
+if($('exportAnalysisBtn'))$('exportAnalysisBtn').onclick=exportUnifiedJSON;
+$('exportBtn').onclick=exportUnifiedJSON;$('clearLog').onclick=()=>{pendingLogRows=[];if(logFrame!==null)cancelAnimationFrame(logFrame);logFrame=null;$('log').replaceChildren();$('logCount').textContent=0;};$('downloadLog').onclick=()=>{if(state.task){const a=document.createElement('a');a.href=`/api/runs/${state.task}/trace`;a.download=`powerflow-${state.task}-trace.json`;a.click();}else download('sjz_session_log.json',JSON.stringify(state.log,null,2),'application/json');};
 $('replayPlay').onclick=playReplay;$('replayLive').onclick=restoreFinal;
 $('replaySlider').oninput=e=>{pauseReplay();showReplayFrame(Number(e.target.value));};
 $('replayPrev').onclick=()=>{pauseReplay();showReplayFrame(trace.index-1);};$('replayNext').onclick=()=>{pauseReplay();showReplayFrame(trace.index+1);};
@@ -774,8 +773,8 @@ canvas.addEventListener('pointerup',event=>{if(lastPointer&&Math.hypot(event.cli
 window.addEventListener('resize',resize);new ResizeObserver(resize).observe($('mapWrap'));
 rebuildIndex();render();resize();fit();requestAnimationFrame(animation);
 disableControls(false);window.SJZ_BOOT?.ready();
-stage('等待上传原始数据','上传文件夹或压缩包 → 识别 DAT → 运行潮流校核');
+stage('等待选择 DAT 文件','选择 .dat 文件 → 自动识别断面 → 运行潮流校核');
 renderDataset();
-addLog('等待上传原始数据文件夹或压缩包；当前未加载任何数据集或计算结果。');
+addLog('等待选择 DAT 文件；当前未加载任何算例或计算结果。');
 addLog('建模设置：T 卡阻抗按 100 MVA 假设解释，L 卡采用文件系统基准；所有母线、支路及微网设备直接读取 DAT；过载完整保留。');
 api('/health').then(()=>{$('connectionDot').className='online';$('connectionText').textContent='计算服务已连接';}).catch(error=>{$('connectionDot').className='offline';$('connectionText').textContent='计算服务未连接';addLog(error.message,'failed');});
