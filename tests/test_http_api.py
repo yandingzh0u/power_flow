@@ -439,14 +439,27 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn('layout', direct)
         self.assertTrue(direct['voltage_levels'] and direct['boundary_nodes'] and direct['boundary_ties'])
 
-        # 2. Async run + /export endpoint returns identical single-file JSON
+        # 2. Async run + /export endpoint returns identical, formatted multi-line JSON
         dataset = self.upload_original('13')
         task = self.submit_dataset(dataset, 'partitioned-nr')
         self.assertEqual(self.events(task)[-1]['type'], 'completed')
-        exported = self.request(f"/api/runs/{task['task_id']}/export")
+        with urlopen(self.base + f"/api/runs/{task['task_id']}/export", timeout=30) as resp:
+            raw_export = resp.read().decode('utf-8')
+        self.assertGreater(raw_export.count('\n'), 1000)
+        self.assertTrue(raw_export.startswith('{\n  "schema_version": "1.0",'))
+        exported = json.loads(raw_export)
         self.assertEqual(exported['summary']['bus_count'], 2145)
         self.assertEqual(len(exported['buses']), len(direct['buses']))
         self.assertAlmostEqual(exported['buses'][0]['vm_pu'], direct['buses'][0]['vm_pu'], places=10)
+        # Verify compact override and large-array line-per-record formatter
+        with urlopen(self.base + f"/api/runs/{task['task_id']}/export?pretty=0", timeout=30) as resp:
+            compact_export = resp.read().decode('utf-8')
+        self.assertEqual(compact_export.count('\n'), 0)
+        from gmss.http_api import _dump_json_bytes
+        big = {'schema_version': '1.0', 'buses': [{'id': i} for i in range(10001)], 'branches': []}
+        big_text = _dump_json_bytes(big, pretty=True).decode('utf-8')
+        self.assertGreater(big_text.count('\n'), 10000)
+        self.assertEqual(len(json.loads(big_text)['buses']), 10001)
 
 
 if __name__=='__main__':unittest.main()

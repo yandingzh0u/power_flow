@@ -15,6 +15,37 @@ from .core import ALGORITHMS, ROOT
 from .service import JobService
 
 
+def _dump_json_bytes(payload, pretty=False):
+    if not pretty:
+        return json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if isinstance(payload, dict) and (
+        len(payload.get('buses') or ()) > 10000 or len(payload.get('branches') or ()) > 10000
+    ):
+        # For 100k-bus exports, keep one record per line in large arrays so Linux
+        # text editors never choke on a 76 MB single line while avoiding 4M-line bloat.
+        chunks = ['{\n']
+        items = list(payload.items())
+        for idx, (key, value) in enumerate(items):
+            comma = ',' if idx < len(items) - 1 else ''
+            k_json = json.dumps(key, ensure_ascii=False)
+            if isinstance(value, list) and len(value) > 200:
+                if not value:
+                    chunks.append(f'  {k_json}: []{comma}\n')
+                else:
+                    rows = ',\n    '.join(
+                        json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(',', ': '))
+                        for row in value
+                    )
+                    chunks.append(f'  {k_json}: [\n    {rows}\n  ]{comma}\n')
+            else:
+                v_json = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2)
+                v_indented = v_json.replace('\n', '\n  ')
+                chunks.append(f'  {k_json}: {v_indented}{comma}\n')
+        chunks.append('}\n')
+        return ''.join(chunks).encode('utf-8')
+    return (json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf-8')
+
+
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -43,8 +74,8 @@ class Handler(SimpleHTTPRequestHandler):
     def service(self):
         return self.server.service
 
-    def send_json(self, code, payload, filename=None):
-        data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+    def send_json(self, code, payload, filename=None, pretty=False):
+        data = _dump_json_bytes(payload, pretty=pretty)
         compress = False
         for item in self.headers.get('Accept-Encoding', '').split(','):
             name, *options = item.strip().split(';')
@@ -101,14 +132,16 @@ class Handler(SimpleHTTPRequestHandler):
                 if parts[3] == 'export':
                     if task['status'] != 'completed':
                         return self.send_json(409, {'status':task['status']})
+                    query = parse_qs(urlparse(self.path).query)
+                    pretty = query.get('pretty', ['1'])[0].lower() not in ('0', 'false', 'no')
                     return self.send_json(200, self.service.export_result(task),
-                                          f"powerflow-{task['id']}-result.json")
+                                          f"powerflow-{task['id']}-result.json", pretty=pretty)
                 if parts[3] == 'trace':
                     # A plain HTTP download preserves full structured telemetry,
                     # even if the browser's visible log has been cleared.
                     with task['condition']:
                         snapshot = {'task_id': task['id'], 'status': task['status'], 'events': list(self.service.events(task))}
-                    return self.send_json(200, snapshot, f"powerflow-{task['id']}-trace.json")
+                    return self.send_json(200, snapshot, f"powerflow-{task['id']}-trace.json", pretty=True)
             if path.startswith('/api/'):
                 return self.send_json(404, {'error':'接口不存在'})
             return super().do_GET()
@@ -140,8 +173,9 @@ class Handler(SimpleHTTPRequestHandler):
                     algorithm = query.get('algorithm', ['partitioned-nr'])[0]
                     tbase_raw = query.get('transformer_base_mva', ['100'])[0]
                 tbase = None if (tbase_raw is None or str(tbase_raw).lower() in ('none', 'system', '')) else float(tbase_raw)
+                pretty = query.get('pretty', ['0'])[0].lower() in ('1', 'true', 'yes')
                 exported = self.service.solve_dat_bytes(filename, raw, algorithm=algorithm, transformer_base_mva=tbase)
-                return self.send_json(200, exported)
+                return self.send_json(200, exported, pretty=pretty)
             payload = self.payload()
             if path == '/api/datasets/import':
                 return self.send_json(201, {'dataset':self.service.import_folder(payload.get('files'))})
