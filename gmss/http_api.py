@@ -58,9 +58,11 @@ class Handler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path in ('/', '/index.html'):
             root = Path(self.directory)
             html = (root / 'index.html').read_text(encoding='utf-8')
-            for name in ('styles.css', 'trace.js', 'app.js'):
-                version = hashlib.sha256((root / name).read_bytes()).hexdigest()[:16]
-                html = html.replace(f'{name}?v=__ASSET_VERSION__', f'{name}?v={version}')
+            for name in ('styles.css', 'webgl.js', 'trace.js', 'app.js'):
+                asset = root / name
+                if asset.is_file():
+                    version = hashlib.sha256(asset.read_bytes()).hexdigest()[:16]
+                    html = html.replace(f'{name}?v=__ASSET_VERSION__', f'{name}?v={version}')
             data = html.encode('utf-8')
             # Always send current HTML, including when the browser has an old page.
             self.send_response(200)
@@ -74,18 +76,35 @@ class Handler(SimpleHTTPRequestHandler):
     def service(self):
         return self.server.service
 
-    def send_json(self, code, payload, filename=None, pretty=False):
-        data = _dump_json_bytes(payload, pretty=pretty)
-        compress = False
+    def _accepts_gzip(self, size_bytes):
         for item in self.headers.get('Accept-Encoding', '').split(','):
             name, *options = item.strip().split(';')
             if name != 'gzip':
                 continue
             quality = next((p.strip()[2:] for p in options if p.strip().startswith('q=')), '1')
             try:
-                compress = float(quality) > 0 and len(data) >= 1024
+                return float(quality) > 0 and size_bytes >= 1024
             except ValueError:
                 pass
+        return False
+
+    def send_binary(self, code, data, content_type='application/octet-stream'):
+        compress = self._accepts_gzip(len(data))
+        if compress:
+            data = gzip.compress(data, compresslevel=1)
+        self.send_response(code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Vary', 'Accept-Encoding')
+        if compress:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, code, payload, filename=None, pretty=False):
+        data = _dump_json_bytes(payload, pretty=pretty)
+        compress = self._accepts_gzip(len(data))
         if compress:
             data = gzip.compress(data, compresslevel=1)
         self.send_response(code)
@@ -121,18 +140,45 @@ class Handler(SimpleHTTPRequestHandler):
             if path == '/api/datasets':
                 return self.send_json(200, {'datasets':self.service.datasets(), 'algorithms':ALGORITHMS})
             parts = path.strip('/').split('/')
+            if len(parts) == 6 and parts[:2] == ['api', 'datasets'] and parts[3] == 'snapshots' and parts[5] == 'preview.bin':
+                frame = self.service.preview_snapshot(parts[2], parts[4])
+                return self.send_binary(200, frame)
             if len(parts) == 4 and parts[:2] == ['api','runs']:
                 task = self.service.get(parts[2])
+                query = parse_qs(urlparse(self.path).query)
                 if parts[3] == 'events':
-                    return self.stream(task)
+                    compact = query.get('compact', ['0'])[0].lower() in ('1', 'true', 'yes')
+                    return self.stream(task, compact=compact)
                 if parts[3] == 'result':
                     if task['status'] != 'completed':
                         return self.send_json(409, {'status':task['status']})
                     return self.send_json(200, self.service.result(task))
+                if parts[3] == 'binary':
+                    if task['status'] != 'completed':
+                        return self.send_json(409, {'status':task['status']})
+                    return self.send_binary(200, self.service.result_binary(task))
+                if parts[3] == 'summary':
+                    if task['status'] != 'completed':
+                        return self.send_json(409, {'status':task['status']})
+                    return self.send_json(200, self.service.result_summary(task))
+                if parts[3] == 'element':
+                    if task['status'] != 'completed':
+                        return self.send_json(409, {'status':task['status']})
+                    kind = query.get('kind', ['bus'])[0]
+                    eid = int(query.get('id', ['0'])[0])
+                    return self.send_json(200, self.service.result_element(task, kind, eid))
+                if parts[3] == 'table':
+                    if task['status'] != 'completed':
+                        return self.send_json(409, {'status':task['status']})
+                    kind = query.get('kind', ['elements'])[0]
+                    page = int(query.get('page', ['0'])[0])
+                    page_size = int(query.get('page_size', ['100'])[0])
+                    q_txt = query.get('q', [''])[0]
+                    tie_type = query.get('tie_type', ['all'])[0]
+                    return self.send_json(200, self.service.result_table(task, kind, page, page_size, q_txt, tie_type))
                 if parts[3] == 'export':
                     if task['status'] != 'completed':
                         return self.send_json(409, {'status':task['status']})
-                    query = parse_qs(urlparse(self.path).query)
                     pretty = query.get('pretty', ['1'])[0].lower() not in ('0', 'false', 'no')
                     return self.send_json(200, self.service.export_result(task),
                                           f"powerflow-{task['id']}-result.json", pretty=pretty)
@@ -190,9 +236,9 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as error:
             self.send_json(500, {'error':str(error)})
 
-    def stream(self, task):
+    def stream(self, task, compact=False):
         if task.get('archived'):
-            task = {**task, 'events': self.service.events(task), 'event_frames': None}
+            task = {**task, 'events': self.service.events(task), 'event_frames': None, 'compact_frames': None}
         last = self.headers.get('Last-Event-ID','0')
         index = max(0, int(last))
         self.send_response(200)
@@ -208,12 +254,11 @@ class Handler(SimpleHTTPRequestHandler):
                     if index >= len(task['events']) and task['status'] not in ('completed','failed'):
                         task['condition'].wait(timeout=1)
                     events = task['events'][index:]
-                    frames = task.get('event_frames')
-                    frames = frames[index:] if frames is not None else [None] * len(events)
-                for event, frame in zip(events, frames):
-                    if frame is None:
-                        data = json.dumps(event, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-                        frame = f"id: {event['id']}\ndata: {data}\n\n".encode()
+                    base_idx = index
+                for offset, event in enumerate(events):
+                    pos = base_idx + offset
+                    frame = (self.service.compact_frame_for(task, pos, event)
+                             if compact else self.service.full_frame_for(task, pos, event))
                     self.wfile.write(frame)
                     index = event['id']
                 self.wfile.write(b': heartbeat\n\n')

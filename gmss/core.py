@@ -24,7 +24,7 @@ ALGORITHMS = {'partitioned-nr': '加权分区 + 并行 Newton–Schur', 'nr': '�
 
 
 def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=False, partitioned=False,
-             transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
+             transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA, prepared_layout=None, cache_dir=None):
     if algorithm not in ALGORITHMS:
         raise ValueError(f'不支持的算法：{algorithm}')
     source = Path(source).resolve()
@@ -64,7 +64,13 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
                 emit('log', {'message': '配网向微网传递 PCC 电压/相角，微网反馈随电压变化的 P/Q 及 Schur 线性响应；各微网独立消元，与配网共同协调收敛，无额外嵌套定点迭代'})
             else:
                 emit('log', {'message': '当前 DAT 未定义微网子系统'})
-            context['initial_payload'] = topology(event, context['parts'], label, use_saved_layout=known_layout)
+            context['initial_payload'] = topology(
+                event, context['parts'], label,
+                use_saved_layout=known_layout,
+                prepared_layout=prepared_layout,
+                source_sha256=before,
+                cache_dir=cache_dir,
+            )
             emit('network', context['initial_payload'])
             info = event['partitioning']
             emit('log', {'message': f"加权分区（{'复用已核对结构' if info['structure_cache_hit'] else '本次构造'}，{info['elapsed_ms']:.2f} ms）：{info['distribution_components']} 个配网连通块 → {info['distribution_partition_count']} 个配网域 + {info['microgrid_partition_count']} 个独立微网域；"

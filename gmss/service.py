@@ -18,6 +18,13 @@ from .core import ROOT, run_case, ALGORITHMS
 from .raw_solver import parse_model, DEFAULT_TRANSFORMER_BASE_MVA
 from .expansion import MARKER, read_expansion
 from .uploads import archive_files, MAX_FILE_BYTES
+from .binary_pack import (
+    build_preview_bundle,
+    build_run_summary,
+    pack_result_binary,
+    query_run_element,
+    query_run_table,
+)
 
 
 def snapshot_metadata(filename):
@@ -93,8 +100,81 @@ class JobService:
         self.lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='powerflow')
         self.registry_path = self.runtime / 'datasets.json'
+        self.layout_cache_dir = self.runtime / 'layout_cache'
+        self.preview_cache = {}
+        self.preview_coords = {}
         self.imported = normalize_datasets(json.loads(self.registry_path.read_text()) if self.registry_path.exists() else [])
         self.retained_jobs = max(1, int(os.environ.get('GMSS_RETAIN_JOBS', '2')))
+
+    def preview_snapshot(self, dataset_id, snapshot_id):
+        """Return GMS2 binary topology preview for instant import display (no solve required)."""
+        dataset, snapshot, source = self.resolve(dataset_id, snapshot_id)
+        if not source.is_file():
+            raise ValueError('数据文件不存在')
+        sha = snapshot.get('sha256') or hashlib.sha256(source.read_bytes()).hexdigest()
+        label = f"{dataset['label']} · {snapshot['label']}"
+        key = (sha, label)
+        with self.lock:
+            cached = self.preview_cache.get(key)
+            if cached is not None:
+                return cached
+        frame, coords, _ = build_preview_bundle(source, label=label, cache_dir=self.layout_cache_dir)
+        with self.lock:
+            if len(self.preview_cache) >= 3:
+                oldest = next(iter(self.preview_cache))
+                self.preview_cache.pop(oldest, None)
+            if len(self.preview_coords) >= 4:
+                oldest_c = next(iter(self.preview_coords))
+                self.preview_coords.pop(oldest_c, None)
+            self.preview_cache[key] = frame
+            self.preview_coords[sha] = coords
+        return frame
+
+    def _compact_event(self, event):
+        kind = event.get('type')
+        if kind == 'network':
+            scen = event.get('scenario') or {}
+            return {
+                'id': event['id'], 'type': 'network',
+                'timestamp': event['timestamp'], 'elapsed_ms': event['elapsed_ms'],
+                'compact': True,
+                'bus_count': scen.get('bus_count', len(scen.get('buses') or ())),
+                'line_count': scen.get('line_count', len(scen.get('lines') or ())),
+                'trafo_count': scen.get('trafo_count', len(scen.get('trafos') or ())),
+                'partition_count': len(scen.get('partitions') or ()),
+                'layers': scen.get('layers') or {},
+            }
+        if kind == 'iteration':
+            ps = event.get('partition_states') or ()
+            compact = {
+                k: v for k, v in event.items()
+                if k not in ('node_state_base64', 'node_states', 'voltages', 'boundary_flows')
+            }
+            compact['converged_parts'] = sum(1 for p in ps if (p.get('residual_mva') or 1.0) < 1e-4)
+            if len(ps) > 120:
+                compact['partition_states'] = []
+            return compact
+        return event
+
+    def compact_frame_for(self, task, idx, event):
+        cframes = task.get('compact_frames')
+        if cframes is not None and idx < len(cframes) and cframes[idx] is not None:
+            return cframes[idx]
+        data = json.dumps(self._compact_event(event), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        frame = f"id: {event['id']}\ndata: {data}\n\n".encode()
+        if cframes is not None and idx < len(cframes):
+            cframes[idx] = frame
+        return frame
+
+    def full_frame_for(self, task, idx, event):
+        frames = task.get('event_frames')
+        if frames is not None and idx < len(frames) and frames[idx] is not None:
+            return frames[idx]
+        data = json.dumps(event, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        frame = f"id: {event['id']}\ndata: {data}\n\n".encode()
+        if frames is not None and idx < len(frames):
+            frames[idx] = frame
+        return frame
 
     def datasets(self):
         # Historical registrations remain on disk, but are never default inputs.
@@ -195,8 +275,12 @@ class JobService:
         task = {'id': task_id, 'dataset_id': dataset_id, 'dataset_name': dataset['label'],
                 'snapshot_id': snapshot['id'], 'snapshot_time': snapshot['time'], 'snapshot_label': snapshot['label'],
                 'dataset_file_count': len(dataset['files']), 'reference_file_count': sum(f['usage']=='reference_only' for f in dataset['files']),
-                'algorithm': algorithm, 'status': 'queued',
-                'events': [], 'event_frames': [], 'condition': threading.Condition(), 'result': None, 'started': time.perf_counter()}
+                'algorithm': algorithm, 'status': 'queued', 'bus_count_hint': int(snapshot.get('bus_count') or 0),
+                'snapshot_sha256': snapshot.get('sha256'),
+                'events': [], 'event_frames': [], 'compact_frames': [],
+                'condition': threading.Condition(), 'result': None,
+                'result_binary': None, 'result_summary': None,
+                'started': time.perf_counter()}
         with self.lock:
             self.jobs[task_id] = task
         self.emit(task, 'log', {'message': '任务已创建，等待求解器', 'status': 'queued'})
@@ -213,26 +297,42 @@ class JobService:
             event = {'id': len(task['events'])+1, 'type': kind,
                      'timestamp': datetime.now(timezone.utc).isoformat(),
                      'elapsed_ms': (time.perf_counter()-task['started'])*1000, **data}
-            # Encode once on publication. SSE subscribers only write bytes,
-            # instead of re-encoding the full network/state while the numeric
-            # worker is running (and duplicating that CPU cost per subscriber).
-            data = json.dumps(event, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-            task['event_frames'].append(f"id: {event['id']}\ndata: {data}\n\n".encode())
+            large = task.get('bus_count_hint', 0) > 15000
+            if large and kind in ('network', 'iteration'):
+                # Defer huge multi-megabyte full JSON serialization so compact WebGL SSE streams immediately.
+                task['event_frames'].append(None)
+                cdata = json.dumps(self._compact_event(event), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                task['compact_frames'].append(f"id: {event['id']}\ndata: {cdata}\n\n".encode())
+            else:
+                encoded = json.dumps(event, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                frame = f"id: {event['id']}\ndata: {encoded}\n\n".encode()
+                task['event_frames'].append(frame)
+                task['compact_frames'].append(None if kind in ('network', 'iteration') else frame)
             task['events'].append(event)
             task['condition'].notify_all()
 
     def _work(self, task, source, label, builtin):
         work_started = time.perf_counter()
         task['status'] = 'running'
+        deferred_result_write = None
         try:
-            result = run_case(source, task['algorithm'], lambda k,d: self.emit(task,k,d), label, builtin)
+            with self.lock:
+                cached_coords = self.preview_coords.get(task.get('snapshot_sha256'))
+            result = run_case(
+                source, task['algorithm'], lambda k, d: self.emit(task, k, d), label, builtin,
+                prepared_layout=cached_coords, cache_dir=self.layout_cache_dir,
+            )
             calculation_done = time.perf_counter()
             result['run'].update(task_id=task['id'], **{k:task[k] for k in (
                 'dataset_id', 'dataset_name', 'snapshot_id', 'snapshot_time', 'snapshot_label',
                 'dataset_file_count', 'reference_file_count')}, excel_integrated=False)
             task_dir = self.runtime / 'runs' / task['id']
-            task_dir.mkdir(parents=True)
-            (task_dir / 'result.json').write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))+'\n')
+            task_dir.mkdir(parents=True, exist_ok=True)
+            is_large = result['scenario']['bus_count'] > 20000
+            if not is_large:
+                (task_dir / 'result.json').write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))+'\n')
+            else:
+                deferred_result_write = (task_dir / 'result.json', result)
             ready = time.perf_counter()
             task['timing'] = {'queue_ms': (work_started-task['started'])*1000,
                               'execution_ms': (calculation_done-work_started)*1000,
@@ -246,23 +346,62 @@ class JobService:
         finally:
             task_dir = self.runtime / 'runs' / task['id']
             task_dir.mkdir(parents=True, exist_ok=True)
+            if deferred_result_write is not None:
+                r_path, r_obj = deferred_result_write
+                t_p = time.perf_counter()
+                r_path.write_text(json.dumps(r_obj, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n')
+                if task.get('timing'):
+                    task['timing']['persistence_ms'] += (time.perf_counter() - t_p) * 1000
+                    (task_dir / 'timing.json').write_text(json.dumps(task['timing']) + '\n')
             with (task_dir / 'events.jsonl').open('wb') as output:
-                for frame in task['event_frames']:
-                    # Drop the SSE id/data prefix and one of its two trailing
-                    # newlines, retaining the exact JSON published to clients.
+                for idx, ev in enumerate(task['events']):
+                    frame = self.full_frame_for(task, idx, ev)
                     output.write(frame[frame.index(b'\n') + len(b'\ndata: '):-1])
             self.prune_completed()
 
     def prune_completed(self):
-        """Bound 100k payloads in memory; retain every result and event on disk.
-
-        Replace the registry entry rather than clearing the old dict: an SSE
-        subscriber already holding it can finish without missing any events.
-        """
+        """Bound 100k payloads in memory; retain every result and event on disk."""
         with self.lock:
             resident = [t for t in self.jobs.values() if t['status'] in ('completed','failed') and not t.get('archived')]
             for old in resident[:-self.retained_jobs]:
-                self.jobs[old['id']] = {**old, 'result': None, 'events': [], 'event_frames': [], 'archived': True}
+                self.jobs[old['id']] = {
+                    **old, 'result': None, 'result_binary': None, 'result_summary': None,
+                    'events': [], 'event_frames': [], 'compact_frames': [], 'archived': True,
+                }
+
+    def result_binary(self, task):
+        if task.get('result_binary') is not None:
+            return task['result_binary']
+        res = self.result(task)
+        if res is None:
+            return None
+        packed = pack_result_binary(res, self.events(task))
+        if not task.get('archived'):
+            task['result_binary'] = packed
+        return packed
+
+    def result_summary(self, task):
+        if task.get('result_summary') is not None:
+            return task['result_summary']
+        res = self.result(task)
+        if res is None:
+            return None
+        summary = build_run_summary(res, self.events(task))
+        if not task.get('archived'):
+            task['result_summary'] = summary
+        return summary
+
+    def result_table(self, task, kind, page=0, page_size=100, query='', tie_type='all'):
+        res = self.result(task)
+        if res is None:
+            return None
+        return query_run_table(res, kind, page=page, page_size=page_size, query=query, tie_type=tie_type)
+
+    def result_element(self, task, kind, element_id):
+        res = self.result(task)
+        if res is None:
+            return None
+        return query_run_element(res, self.events(task), kind, element_id)
 
     def result(self, task):
         if task.get('archived'):

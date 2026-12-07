@@ -461,5 +461,75 @@ class HttpTests(unittest.TestCase):
         self.assertGreater(big_text.count('\n'), 10000)
         self.assertEqual(len(json.loads(big_text)['buses']), 10001)
 
+    def test_binary_preview_result_summary_table_element_and_compact_sse(self):
+        import struct
+        dataset = self.upload_original('13')
+        snap = dataset['snapshots'][0]
+        # 1. Instant binary preview before running any solve
+        req = Request(
+            f"{self.base}/api/datasets/{dataset['id']}/snapshots/{snap['id']}/preview.bin",
+            headers={'Accept-Encoding': 'gzip'},
+        )
+        with urlopen(req, timeout=20) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')
+            raw = gzip.decompress(resp.read())
+        self.assertEqual(raw[:4], b'GMS2')
+        hlen = struct.unpack('<I', raw[4:8])[0]
+        hdr = json.loads(raw[8:8 + hlen].decode('utf-8'))
+        self.assertEqual(hdr['kind'], 'preview')
+        self.assertEqual(hdr['bus_count'], 2145)
+        self.assertEqual(hdr['edge_count'], 2151)
+        self.assertIn('pos', hdr['arrays'])
+        self.assertIn('edge_weight', hdr['arrays'])
+
+        # 2. Submit solve & subscribe with compact=1 SSE
+        task = self.submit_dataset(dataset, 'partitioned-nr')
+        compact_events = []
+        with urlopen(f"{self.base}/api/runs/{task['task_id']}/events?compact=1", timeout=30) as resp:
+            for line in resp:
+                line = line.decode('utf-8').strip()
+                if line.startswith('data: '):
+                    compact_events.append(json.loads(line[6:]))
+        self.assertEqual(compact_events[-1]['type'], 'completed')
+        net_ev = next(e for e in compact_events if e['type'] == 'network')
+        self.assertTrue(net_ev.get('compact'))
+        self.assertNotIn('scenario', net_ev)
+        self.assertEqual(net_ev['bus_count'], 2145)
+
+        # 3. Binary result frame + distinct graph-colored partitions
+        with urlopen(f"{self.base}/api/runs/{task['task_id']}/binary", timeout=20) as resp:
+            rraw = resp.read()
+        self.assertEqual(rraw[:4], b'GMS2')
+        rhlen = struct.unpack('<I', rraw[4:8])[0]
+        rhdr = json.loads(rraw[8:8 + rhlen].decode('utf-8'))
+        self.assertEqual(rhdr['kind'], 'result')
+        self.assertEqual(rhdr['bus_count'], 2145)
+        self.assertEqual(rhdr['part_count'], 57)
+        self.assertEqual(len(set(rhdr['part_colors'])), 57)
+        self.assertGreater(rhdr['overload_count'], 0)
+
+        # 4. Lightweight summary, paginated table, and single-element detail
+        summary = self.request(f"/api/runs/{task['task_id']}/summary")
+        self.assertEqual(summary['scenario']['bus_count'], 2145)
+        self.assertEqual(len(summary['scenario']['partitions']), 57)
+        self.assertEqual(sum(summary['loading_bins']) > 0, True)
+        self.assertEqual(len(summary['top_loading_branches']) > 0, True)
+
+        tbl_el = self.request(f"/api/runs/{task['task_id']}/table?kind=elements&page=0&page_size=25")
+        self.assertEqual(tbl_el['total'], 2151)
+        self.assertEqual(len(tbl_el['rows']), 25)
+        tbl_bn = self.request(f"/api/runs/{task['task_id']}/table?kind=boundary_nodes&page=0&page_size=20")
+        self.assertGreater(tbl_bn['total'], 0)
+        tbl_bt = self.request(f"/api/runs/{task['task_id']}/table?kind=boundary_ties&tie_type=main-dist")
+        self.assertGreater(tbl_bt['total'], 0)
+
+        sample_bus = summary['scenario']['partitions'][0]['sample_bus_id']
+        detail = self.request(f"/api/runs/{task['task_id']}/element?kind=bus&id={sample_bus}")
+        self.assertEqual(detail['kind'], 'bus')
+        self.assertEqual(detail['item']['id'], sample_bus)
+        self.assertIsNotNone(detail['partition'])
+        self.assertGreater(len(detail['partition']['history']), 0)
+
 
 if __name__=='__main__':unittest.main()
