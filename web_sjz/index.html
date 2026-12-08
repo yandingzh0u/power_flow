@@ -27,7 +27,7 @@
       <strong id="folderName">尚未上传</strong>
       <button id="datasetInfoBtn" class="link-btn" disabled title="查看当前数据集文件清单">详情</button>
     </div>
-    <button class="btn btn-import" id="uploadBtn" title="导入单个或多个 .dat 文件（兼容 .zip/.tar.gz）" disabled>＋ 导入 DAT</button>
+    <button class="btn btn-import" id="uploadBtn" title="导入单个或多个 .dat 文件或压缩包" disabled>＋ 导入 DAT</button>
     <input type="file" id="datInput" accept=".dat,.zip,.tar,.tar.gz,.tgz" multiple hidden>
     <div id="snapshotGroup" class="snapshot-group" hidden>
       <div id="snapshotChoices" class="snapshot-options" role="group" aria-label="选择计算时刻"></div>
@@ -39,7 +39,7 @@
       <option value="bpa-style">解耦启动 + 牛顿法</option>
     </select>
     <button class="btn btn-run" id="runBtn" disabled><span id="runIcon">▶</span> <span id="runText">运行潮流校核</span></button>
-    <button class="btn btn-export" id="exportBtn" title="导出完整结构化 JSON 结果文件（含全网节点电压、支路潮流、分区、微网、电压等级与边界清单）" disabled>⬇ 导出结果 JSON</button>
+    <button class="btn btn-export" id="exportBtn" title="导出完整结构化 JSON 结果文件" disabled>⬇ 导出结果 JSON</button>
   </div>
 
   <div class="bar-right">
@@ -47,7 +47,7 @@
       <button class="tab active" data-tab="topology">全网拓扑</button>
       <button class="tab" data-tab="analysis">潮流与分区分析</button>
     </nav>
-    <button id="drawerToggleBtn" class="btn btn-ghost" title="展开/收起元件详情与实时日志抽屉" aria-expanded="false">
+    <button id="drawerToggleBtn" class="btn btn-ghost" title="展开或收起元件详情与实时日志抽屉" aria-expanded="false">
       面板 <span id="logBadge" class="mini-badge">0</span>
     </button>
     <div class="conn-indicator" title="本地计算服务状态">
@@ -64,14 +64,14 @@
   </div>
   <span class="strip-sep"></span>
   <div class="strip-item">
-    <span class="s-key">线路 / 变压器</span>
+    <span class="s-key">线路与变压器</span>
     <strong id="edgeKpi">—</strong>
   </div>
   <span class="strip-sep"></span>
   <div class="strip-item strip-loading">
     <span class="s-key">最高负载率</span>
     <strong id="loadingKpi">—</strong>
-    <em id="loadingSub">T / L 分别统计</em>
+    <em id="loadingSub">线路与变分别统计</em>
     <button id="jumpOverloadBtn" class="overload-jump" hidden title="点击逐一飞览定位越限元件">⚠ <span id="overloadCountTxt">0</span> 越限跳转</button>
   </div>
   <span class="strip-sep"></span>
@@ -118,7 +118,7 @@
           <div class="hud-toolbar">
             <div class="search-box">
               <span class="search-ico" aria-hidden="true">⌕</span>
-              <input id="search" placeholder="搜索母线 / 支路 / 分区（Enter 定位）" aria-label="搜索元件">
+              <input id="search" placeholder="搜索母线 · 支路 · 分区 · 回车定位" aria-label="搜索元件">
             </div>
             <select id="colorSelect" class="hud-select" aria-label="拓扑着色模式">
               <option value="partition">按分区着色</option>
@@ -127,12 +127,12 @@
               <option value="loading">按负载率</option>
             </select>
             <div class="layer-pills" role="group" aria-label="图层显隐">
-              <button class="layer-pill active" data-layer="main" title="主网（正方形）"><i class="ico-sq"></i>主网 <b id="mainCount">0</b></button>
-              <button class="layer-pill active" data-layer="interface" title="主配接口与跨区边界（菱形）"><i class="ico-dia"></i>接口 <b id="interfaceCount">0</b></button>
-              <button class="layer-pill active" data-layer="distribution" title="配网全量节点（含 0.4 kV 低压，圆形）"><i class="ico-cir"></i>配网 <b id="distributionCount">0</b></button>
-              <button class="layer-pill active" data-layer="microgrid" title="微网子系统（五角星）"><i class="ico-star">★</i>微网 <b id="microCount">0</b></button>
+              <button class="layer-pill active" data-layer="main" title="主网 · 正方形"><i class="ico-sq"></i>主网 <b id="mainCount">0</b></button>
+              <button class="layer-pill active" data-layer="interface" title="主配接口与跨区边界 · 菱形"><i class="ico-dia"></i>接口 <b id="interfaceCount">0</b></button>
+              <button class="layer-pill active" data-layer="distribution" title="配网全量节点 · 圆形"><i class="ico-cir"></i>配网 <b id="distributionCount">0</b></button>
+              <button class="layer-pill active" data-layer="microgrid" title="微网子系统 · 五角星"><i class="ico-star">★</i>微网 <b id="microCount">0</b></button>
             </div>
-            <button id="clearHighlightBtn" class="hud-action gold" hidden title="清除当前分区高亮（ESC）">✕ 清除高亮</button>
+            <button id="clearHighlightBtn" class="hud-action gold" hidden title="清除当前分区高亮 · ESC">✕ 清除高亮</button>
           </div>
 
           <!-- Floating Top-Right Compact Stage Banner -->
@@ -140,13 +140,13 @@
             <span class="stage-dot" id="stageDot"></span>
             <div class="stage-copy">
               <strong id="stageText">等待导入 DAT 算例</strong>
-              <small id="stageSub">导入即秒显全网拓扑 · 点击「运行潮流校核」启动求解与演进动画</small>
+              <small id="stageSub">导入即显全网拓扑 · 点击运行后直接出结果，底部可按需重播分区与迭代动画</small>
             </div>
           </div>
 
           <!-- Floating Bottom-Right Camera Controls -->
           <div class="map-tools">
-            <button id="fitBtn" title="适配全网视图 (F)">⌖</button>
+            <button id="fitBtn" title="适配全网视图 · 快捷键 F">⌖</button>
             <button id="zoomIn" title="放大">＋</button>
             <button id="zoomOut" title="缩小">−</button>
           </div>
@@ -156,7 +156,7 @@
             <span><i class="lg-sq"></i>主网</span>
             <span><i class="lg-cir"></i>配网</span>
             <span><i class="lg-star">★</i>微网</span>
-            <span><i class="lg-dia"></i>边界/PCC</span>
+            <span><i class="lg-dia"></i>边界与 PCC</span>
             <span><i class="lg-ov">▲</i>越限闪烁 &gt;100%</span>
             <span class="lg-tip">单击高亮整区 · 双击飞览聚焦 · 滚轮缩放自动显名</span>
           </div>
@@ -236,7 +236,7 @@
               <div><span class="eyebrow">PARTITION &amp; TIES</span><h3>所选计算域 · 边界交换</h3></div>
               <button id="flyPartBtn" class="link-btn" hidden>定位整区 ⌖</button>
             </div>
-            <div id="partitionTrace" class="partition-trace">点击配网或微网节点，查看所属计算域、相邻分区、工作线程、残差及跨区联络 P/Q。</div>
+            <div id="partitionTrace" class="partition-trace">点击配网或微网节点，查看所属计算域、相邻分区、工作线程、残差及跨区联络有功无功。</div>
           </section>
         </div>
 
@@ -286,7 +286,7 @@
       <div id="f1SummaryStrip" class="f1-strip"></div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>电压等级 (kV)</th><th>母线数</th><th>母线占比</th><th>线路数</th><th>变压器数（高压侧 / 接入）</th><th>主网母线</th><th>配网母线</th><th>微网母线</th></tr></thead>
+          <thead><tr><th>电压等级 kV</th><th>母线数</th><th>母线占比</th><th>线路数</th><th>变压器数 · 高压侧与接入</th><th>主网母线</th><th>配网母线</th><th>微网母线</th></tr></thead>
           <tbody id="voltageLevelTable"></tbody>
         </table>
       </div>
@@ -295,11 +295,11 @@
 
     <div class="analysis-charts">
       <article class="a-panel chart-panel">
-        <div class="a-head"><h3>迭代残差收敛曲线</h3><span class="hint">每轮最大功率不平衡 · MVA (对数坐标)</span></div>
+        <div class="a-head"><h3>迭代残差收敛曲线</h3><span class="hint">每轮最大功率不平衡 · MVA · 对数坐标</span></div>
         <div id="residualChart" class="chart" role="img" aria-label="迭代残差折线图"></div>
       </article>
       <article class="a-panel chart-panel">
-        <div class="a-head"><h3>设备电流负载率排行</h3><span class="hint">前 10 项（点击条形定位拓扑）</span></div>
+        <div class="a-head"><h3>设备电流负载率排行</h3><span class="hint">前 10 项 · 点击条形定位拓扑</span></div>
         <div id="loadingChart" class="chart" role="img" aria-label="设备负载率柱状图"></div>
       </article>
     </div>
@@ -308,11 +308,11 @@
       <article class="a-panel">
         <div class="a-head">
           <h3>边界节点清单</h3>
-          <input id="boundaryNodeSearch" class="tbl-input" placeholder="搜索母线 / 分区 / 电压" aria-label="搜索边界节点">
+          <input id="boundaryNodeSearch" class="tbl-input" placeholder="搜索母线 · 分区 · 电压" aria-label="搜索边界节点">
         </div>
         <div class="table-scroll">
           <table>
-            <thead><tr><th>母线 / ID</th><th>电压 kV</th><th>类型</th><th>所属计算域</th><th>相邻计算域</th><th>联络数</th><th>电压 pu</th><th>相角 °</th></tr></thead>
+            <thead><tr><th>母线与编号</th><th>电压 kV</th><th>类型</th><th>所属计算域</th><th>相邻计算域</th><th>联络数</th><th>电压 pu</th><th>相角 °</th></tr></thead>
             <tbody id="boundaryNodeTable"></tbody>
           </table>
         </div>
@@ -329,12 +329,12 @@
               <option value="dist-dist">配网域间</option>
               <option value="dist-mg">配微联络</option>
             </select>
-            <input id="boundaryTieSearch" class="tbl-input" placeholder="搜索支路 / 端点 / 分区" aria-label="搜索联络支路">
+            <input id="boundaryTieSearch" class="tbl-input" placeholder="搜索支路 · 端点 · 分区" aria-label="搜索联络支路">
           </div>
         </div>
         <div class="table-scroll">
           <table>
-            <thead><tr><th>类型</th><th>支路名称</th><th>端点母线</th><th>跨区连接</th><th>类别</th><th>P / MW</th><th>Q / Mvar</th><th>负载率</th></tr></thead>
+            <thead><tr><th>类型</th><th>支路名称</th><th>端点母线</th><th>跨区连接</th><th>类别</th><th>有功 MW</th><th>无功 Mvar</th><th>负载率</th></tr></thead>
             <tbody id="boundaryTieTable"></tbody>
           </table>
         </div>
@@ -349,7 +349,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>类型</th><th>元件 / 行号</th><th>端点</th><th>额定 MVA</th><th>P / MW</th><th>Q / Mvar</th><th>电流负载率</th></tr></thead>
+          <thead><tr><th>类型</th><th>元件与行号</th><th>端点</th><th>额定 MVA</th><th>有功 MW</th><th>无功 Mvar</th><th>电流负载率</th></tr></thead>
           <tbody id="elementTable"></tbody>
         </table>
       </div>
@@ -360,18 +360,18 @@
       <div class="a-head"><h3>微网子系统与 PCC 交换</h3><span class="hint">正值表示配网供给微网</span></div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>子系统 / PCC</th><th>内部节点</th><th>上级配网域</th><th>PCC 电压 pu</th><th>购电 MW</th><th>无功 Mvar</th><th>含接口变损 MW</th><th>内部最低电压 pu</th><th>方程残差 MVA</th></tr></thead>
+          <thead><tr><th>子系统与 PCC</th><th>内部节点</th><th>上级配网域</th><th>PCC 电压 pu</th><th>购电 MW</th><th>无功 Mvar</th><th>含接口变损 MW</th><th>内部最低电压 pu</th><th>方程残差 MVA</th></tr></thead>
           <tbody id="microgridTable"></tbody>
         </table>
       </div>
     </article>
 
     <article class="a-panel">
-      <div class="a-head"><h3>配网 / 微网计算域求解结果</h3><span id="partitionExplain" class="hint">并行消元 → 交流边界协调 → 修正回代</span></div>
+      <div class="a-head"><h3>配网与微网计算域求解结果</h3><span id="partitionExplain" class="hint">并行消元 → 交流边界协调 → 修正回代</span></div>
       <div id="partitionMethod" class="partition-method"></div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>计算域（色标）</th><th>节点数</th><th>自身边界 / 邻区</th><th>状态</th><th>方程残差 MVA</th><th>轮数</th><th>求解模式</th></tr></thead>
+          <thead><tr><th>计算域色标</th><th>节点数</th><th>自身边界与邻区</th><th>状态</th><th>方程残差 MVA</th><th>轮数</th><th>求解模式</th></tr></thead>
           <tbody id="partitionTable"></tbody>
         </table>
       </div>
@@ -385,7 +385,7 @@
   <div class="dlg-head"><h2 id="timingTitle">本次用时明细</h2><button id="closeTiming" class="btn-mini outline">关闭</button></div>
   <div class="dlg-body">
     <div class="timing-total">页面总用时 <strong id="timingTotal">—</strong></div>
-    <p class="dlg-note">总用时 = 排队 + 数值求解 + 后端其他处理 + 通信与页面等待（四项互不重复）。</p>
+    <p class="dlg-note">总用时 = 排队 + 数值求解 + 后端其他处理 + 通信与页面等待 · 四项互不重复。</p>
     <div id="timingRows"></div>
     <p id="timingBackend" class="dlg-note"></p>
   </div>
@@ -397,7 +397,7 @@
   <div class="dlg-body">
     <p id="folderSummary" class="dlg-summary">请选择 DAT 文件或压缩包，每次上传作为一套数据集</p>
     <div id="datasetComposition" class="dataset-composition" hidden></div>
-    <details open class="dlg-files"><summary>数据集文件清单 <span id="fileCount">(0)</span></summary><ul id="fileList"></ul></details>
+    <details open class="dlg-files"><summary>数据集文件清单 <span id="fileCount">0 项</span></summary><ul id="fileList"></ul></details>
     <p id="snapshotHint" class="dlg-note"></p>
     <p id="dataUsageNote" class="dlg-note" hidden>本次求解读取所选时刻的 DAT。配套 Excel 按原字节保存，未接入潮流模型。</p>
     <p id="datasetNote" class="dlg-note">尚未上传数据 · T 卡阻抗按 100 MVA 假设，L 卡采用文件系统基准</p>

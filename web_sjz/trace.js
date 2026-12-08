@@ -17,7 +17,7 @@ const trace = {
 const phaseNames = {
   'local-elimination': '各区并行消元',
   'boundary-coordination': '边界等值方程协调',
-  'back-substitution': '边界修正回传 / 局部回代',
+  'back-substitution': '边界修正回传与局部回代',
 };
 
 const beatStageKeys = ['local-elimination', 'boundary-coordination', 'back-substitution'];
@@ -151,7 +151,7 @@ function showReplayFrame(index, beat = 2) {
   const f = trace.current;
   const ph = phaseNames[beatStageKeys[beat]] || '边界协调';
   if ($('replayLabel')) {
-    $('replayLabel').textContent = `③ 第 ${f.iteration ?? trace.index + 1}/${trace.frames.length} 轮 · ${ph} · 残差 ${exp(f.residual_mva)} MVA`;
+    $('replayLabel').textContent = `③ 第 ${f.iteration ?? trace.index + 1} 轮 · 共 ${trace.frames.length} 轮 · ${ph} · 残差 ${exp(f.residual_mva)} MVA`;
   }
   stage(`迭代回放 · 第 ${f.iteration ?? trace.index + 1} 轮`, `${ph} · 残差 ${exp(f.residual_mva)} MVA`);
 }
@@ -184,13 +184,13 @@ function triggerStage(stageNum) {
   const speed = Number($('replaySpeed')?.value || 1);
   engine.setSpeed(speed);
   if (s === 1) {
-    engine.playStageSequence([{ stage: 1, durationMs: 1350 }]);
+    engine.playStageSequence([{ stage: 1, durationMs: 900 }]);
     updateStageButtons(1);
     stage('① 拓扑分层点亮', '主网正方形 → 边界变菱形 → 配网馈线 → 微网五角星');
   } else if (s === 2 && engine.g.solved) {
-    engine.playStageSequence([{ stage: 2, durationMs: 2800 }, { stage: 4, durationMs: 0 }]);
+    engine.playStageSequence([{ stage: 2, durationMs: 3200 }, { stage: 4, durationMs: 0 }]);
     updateStageButtons(2);
-    stage('② 加权选边切分与分区染色', '耦合权重扫描 → 割边金红闪烁 → 各区唯一色扩散');
+    stage('② 加权选边切分与分区染色', '耦合权重扫描 → 割边金红闪烁 → 计算域逐区着色');
   } else if (s === 3 && engine.g.solved) {
     playReplay();
   } else if (s === 4 && engine.g.solved) {

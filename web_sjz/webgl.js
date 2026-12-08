@@ -82,6 +82,7 @@
   uniform float u_beatT;      // 0..1 progress inside beat
   uniform float u_lodAlpha;   // density damping for 100k zoomed out
   uniform vec4 u_layerMask;   // x=main, y=iface, z=dist, w=mg
+  uniform float u_partCount;  // total partition count for staggered Stage 2 bloom
 
   out vec4 v_color;
 
@@ -120,74 +121,106 @@
       alpha *= u_lodAlpha;
     }
 
-    // Stage 1: radial import reveal
+    // Stage 1: radial import reveal (avoid GLSL pow(negative, 2.0) = NaN!)
     if (u_stage == 1) {
       float reveal = u_stageT * 1.18;
       float d = a_meta.w;
       float band = smoothstep(d - 0.02, d + 0.06, reveal);
-      float front = exp(-pow((reveal - d) * 14.0, 2.0));
+      float dv1 = (reveal - d) * 14.0;
+      float front = exp(-(dv1 * dv1));
       col = mix(col, vec3(0.22, 0.85, 0.98), front * 0.75);
       alpha *= band * (1.0 + front * 1.4);
     }
-    // Stage 2: partitioning evolution (weight scan -> cut flash -> color bloom)
+    // Stage 2: partitioning (weak-coupling grading -> boundary lock & cut -> island coloring, NO radar!)
     else if (u_stage == 2) {
-      if (u_stageT < 0.34) {
-        float t = u_stageT / 0.34;
-        float w = a_meta.x;
-        vec3 wCol = mix(vec3(0.14, 0.32, 0.52), vec3(0.0, 0.92, 0.82), w);
-        col = mix(vec3(0.24, 0.42, 0.62), wCol, clamp(t * 1.4, 0.0, 1.0));
-        alpha = max(alpha, (0.14 + 0.52 * w) * (isMainEdge ? 1.3 : u_lodAlpha * 1.15));
-      } else if (u_stageT < 0.64) {
-        float t = (u_stageT - 0.34) / 0.30;
-        if (isCut || isCross || isMainDist || isDistMg) {
-          float pulse = 0.6 + 0.4 * sin(t * 18.85);
-          col = mix(vec3(0.96, 0.72, 0.19), vec3(1.0, 0.34, 0.40), 0.35 * pulse);
-          alpha = 0.95;
+      float st2 = clamp(u_stageT, 0.0, 1.0);
+      if (st2 < 0.32) {
+        // Phase 1: grade edges by electrical coupling weight; weak edges blink amber as cut candidates
+        float w = clamp(a_meta.x, 0.001, 1.0);
+        bool isCand = isCut || isCross || isMainDist || isDistMg || (w < 0.34);
+        float blink = 0.5 + 0.5 * sin(u_time * 9.0 + a_meta.w * 18.0);
+        if (isMainDist || isDistMg || isCut || isCross) {
+          col = mix(vec3(0.92, 0.68, 0.18), vec3(1.0, 0.86, 0.38), blink);
+          alpha = 0.72 + 0.25 * blink;
+        } else if (isCand) {
+          col = mix(vec3(0.32, 0.34, 0.42), vec3(0.95, 0.58, 0.20), 0.55 * blink);
+          alpha = (0.28 + 0.32 * blink) * max(u_lodAlpha, 0.42);
         } else {
-          col = mix(vec3(0.18, 0.38, 0.58), vec3(0.05, 0.65, 0.70), a_meta.x * 0.55);
-          alpha *= 0.55;
+          // Strong coupling backbone stays cool silver-slate
+          col = mix(vec3(0.18, 0.29, 0.44), vec3(0.56, 0.78, 0.94), pow(w, 0.65));
+          alpha = (0.22 + 0.48 * w) * (isMainEdge ? 1.15 : max(u_lodAlpha, 0.38));
+        }
+      } else if (st2 < 0.62) {
+        // Phase 2: lock boundary nodes & sever cross-partition cut edges (interior muted dark slate)
+        float t = (st2 - 0.32) / 0.30;
+        if (isCut || isCross || isMainDist || isDistMg) {
+          float pulse = 0.5 + 0.5 * sin(t * 28.0);
+          col = isCut
+            ? mix(vec3(1.0, 0.26, 0.36), vec3(1.0, 0.76, 0.22), 0.35 * pulse)
+            : mix(vec3(0.98, 0.74, 0.16), vec3(1.0, 0.92, 0.52), 0.45 * pulse);
+          alpha = 1.0;
+        } else {
+          col = vec3(0.11, 0.18, 0.29);
+          alpha *= 0.16;
         }
       } else {
-        float t = (u_stageT - 0.64) / 0.36;
-        float bloom = smoothstep(1.0 - wWave - 0.08, 1.0 - wWave + 0.12, t * 1.15);
-        col = mix(vec3(0.20, 0.36, 0.54), a_color.rgb, bloom);
-        if (isCut || isCross) {
-          col = vec3(0.96, 0.72, 0.19);
+        // Phase 3: crisp block-by-block partition island coloring (boundaries stay locked gold)
+        float t = (st2 - 0.62) / 0.38;
+        float pid = max(a_parts.x, a_parts.y);
+        float pSlot = (pid >= 0.0 && u_partCount > 1.0) ? fract(pid * 0.6180339) * 0.74 : 0.0;
+        float lit = smoothstep(pSlot, pSlot + 0.16, t);
+        if (isCut || isCross || isMainDist || isDistMg) {
+          col = isCut ? vec3(1.0, 0.42, 0.36) : vec3(0.98, 0.76, 0.20);
+          alpha = 0.94;
+        } else if (isMainEdge) {
+          col = vec3(0.28, 0.78, 1.0);
           alpha = 0.85;
         } else {
-          alpha = mix(alpha * 0.6, alpha * 1.25, bloom);
+          col = mix(vec3(0.12, 0.20, 0.32), a_color.rgb, lit);
+          alpha = mix(alpha * 0.16, min(1.0, alpha * 1.25), lit);
         }
       }
     }
-    // Stage 3: Newton-Schur 3-beat wave
+    // Stage 3: Newton-Schur 3-beat alternating spotlight (outer green <-> core gold <-> outer blue!)
     else if (u_stage == 3) {
+      float bt = clamp(u_beatT, 0.0, 1.0);
+      float pulse = 0.55 + 0.45 * sin(bt * 3.1415926);
       if (u_beat == 0) {
-        // Beat 1: local elimination (interior 0 -> boundary 1)
-        if (!isMainEdge && !isCross) {
-          float front = exp(-pow((u_beatT - wWave) * 5.2, 2.0));
-          col = mix(col, vec3(0.0, 0.96, 0.82), front * 0.82);
-          alpha = clamp(alpha + front * 0.55, 0.0, 0.98);
+        // Beat 1: ALL outer distribution/MG domains blaze EMERALD GREEN while Main Grid dims!
+        if (isMainEdge) {
+          col = vec3(0.14, 0.24, 0.38);
+          alpha = 0.14;
+        } else if (isCross || isMainDist || isDistMg) {
+          col = vec3(0.45, 0.78, 0.68);
+          alpha = 0.45;
         } else {
-          alpha *= 0.45;
+          float dv4 = (bt - wWave) * 3.2;
+          float f = exp(-(dv4 * dv4));
+          col = mix(vec3(0.0, 0.72, 0.58), vec3(0.25, 1.0, 0.86), 0.35 * pulse + 0.55 * f);
+          alpha = clamp(max(alpha, 0.35) * (0.95 + 0.45 * pulse), 0.0, 0.96);
         }
       } else if (u_beat == 1) {
-        // Beat 2: boundary coordination (main grid + cross-partition ties flash gold)
-        float pulse = sin(u_beatT * 3.1415926);
+        // Beat 2: INVERT! Outer domains go DARK; Main Grid & ALL boundary ties blaze VIVID GOLD!
         if (isMainEdge || isCross || isMainDist || isDistMg || isCut) {
-          col = mix(col, vec3(0.98, 0.76, 0.22), 0.78 * pulse + 0.22);
-          alpha = clamp(0.65 + 0.35 * pulse, 0.0, 1.0);
+          col = mix(vec3(0.98, 0.72, 0.12), vec3(1.0, 0.94, 0.56), 0.55 * pulse);
+          alpha = 1.0;
         } else {
-          alpha *= 0.32;
+          col = vec3(0.08, 0.14, 0.24);
+          alpha *= 0.12;
         }
       } else {
-        // Beat 3: back-substitution (boundary 1 -> interior 0)
-        if (!isMainEdge && !isCross) {
-          float target = 1.0 - u_beatT;
-          float front = exp(-pow((target - wWave) * 5.2, 2.0));
-          col = mix(col, vec3(0.32, 0.82, 1.0), front * 0.85);
-          alpha = clamp(alpha + front * 0.55, 0.0, 0.98);
+        // Beat 3: Outer domains refresh bright ICE BLUE (back-substitution); core subtle blue
+        if (isMainEdge) {
+          col = vec3(0.22, 0.55, 0.85);
+          alpha = 0.48;
+        } else if (isCross || isMainDist || isDistMg) {
+          col = vec3(0.65, 0.88, 1.0);
+          alpha = 0.78;
         } else {
-          col = mix(col, vec3(0.96, 0.74, 0.22), 0.35 * (1.0 - u_beatT));
+          float dv5 = ((1.0 - bt) - wWave) * 3.2;
+          float f = exp(-(dv5 * dv5));
+          col = mix(a_color.rgb, vec3(0.24, 0.82, 1.0), 0.52 * (1.0 - bt * 0.45) + 0.45 * f);
+          alpha = clamp(max(alpha, 0.35) * (0.9 + 0.4 * pulse), 0.0, 0.96);
         }
       }
     }
@@ -302,6 +335,7 @@
   uniform float u_beatT;
   uniform float u_busScale;     // LOD multiplier calibrated to bus count & zoom
   uniform vec4 u_layerMask;     // x=main, y=iface, z=dist, w=mg
+  uniform float u_partCount;    // total partitions for staggered Stage 2 bloom
 
   out vec2 v_uv;
   out vec3 v_color;
@@ -366,69 +400,110 @@
     float alpha = (layer == 0 || layer == 2 || isPcc) ? 0.98 : (isLv ? 0.80 : 0.90);
     float hi = 0.0;
 
-    // Stage 1: radial import ripple
+    // Stage 1: radial import ripple (safe dv*dv, zero GLSL pow(neg, 2.0) NaN!)
     if (u_stage == 1) {
-      float reveal = u_stageT * 1.18;
+      float reveal = clamp(u_stageT, 0.0, 1.0) * 1.18;
       float d = a_timing.x;
       float band = smoothstep(d - 0.02, d + 0.05, reveal);
-      float front = exp(-pow((reveal - d) * 14.0, 2.0));
+      float dv1 = (reveal - d) * 14.0;
+      float front = exp(-(dv1 * dv1));
       col = mix(col, vec3(0.45, 0.94, 1.0), front * 0.85);
       rPx *= (0.4 + 0.6 * band + front * 0.65);
       alpha *= band;
       hi = max(hi, front * 0.8);
     }
-    // Stage 2: partitioning evolution
+    // Stage 2: partitioning (candidate boundary search -> lock boundaries -> crisp island coloring, NO radar!)
     else if (u_stage == 2) {
-      if (u_stageT < 0.34) {
-        float t = u_stageT / 0.34;
-        col = (layer == 0) ? vec3(0.28, 0.78, 1.0) : mix(col, vec3(0.45, 0.72, 0.92), 0.72 * t);
-      } else if (u_stageT < 0.64) {
-        if (isTie || isPcc || (isBound && layer == 1)) {
-          float pulse = 0.5 + 0.5 * sin(u_stageT * 38.0);
-          col = vec3(0.98, 0.76, 0.22);
-          rPx *= (1.25 + 0.35 * pulse);
-          hi = 0.8;
-        } else if (layer != 0) {
-          col = vec3(0.32, 0.56, 0.76);
-          alpha *= 0.65;
+      float st2 = clamp(u_stageT, 0.0, 1.0);
+      bool isBoundaryNode = isTie || isPcc || (isBound && layer == 1);
+      if (st2 < 0.32) {
+        // Phase 1: cool grey-slate base; candidate boundary nodes blink crisp gold
+        if (isBoundaryNode) {
+          float blink = 0.5 + 0.5 * sin(u_time * 11.0 + a_timing.x * 24.0);
+          col = mix(vec3(0.96, 0.70, 0.18), vec3(1.0, 0.92, 0.56), blink);
+          rPx *= (1.35 + 0.50 * blink);
+          alpha = 1.0;
+          hi = 0.95;
+        } else if (layer == 0) {
+          col = vec3(0.30, 0.52, 0.74);
+          alpha = 0.55;
+        } else {
+          col = vec3(0.24, 0.36, 0.50);
+          alpha = isLv ? 0.30 : 0.44;
+        }
+      } else if (st2 < 0.62) {
+        // Phase 2: interior dims deep navy; TRUE boundary nodes lock bright gold-red & enlarged
+        if (isBoundaryNode) {
+          float pulse = 0.5 + 0.5 * sin((st2 - 0.32) * 56.0);
+          col = mix(vec3(1.0, 0.76, 0.14), vec3(1.0, 0.34, 0.38), 0.36 * pulse);
+          rPx *= (1.65 + 0.52 * pulse);
+          alpha = 1.0;
+          hi = 1.15;
+        } else if (layer == 0) {
+          col = vec3(0.20, 0.42, 0.66);
+          alpha = 0.42;
+        } else {
+          col = vec3(0.14, 0.22, 0.34);
+          alpha = 0.14;
         }
       } else {
-        float t = (u_stageT - 0.64) / 0.36;
-        float w = 1.0 - a_timing.y;
-        float bloom = smoothstep(w - 0.08, w + 0.14, t * 1.16);
-        float front = exp(-pow((t * 1.16 - w) * 8.0, 2.0));
-        col = mix(vec3(0.30, 0.52, 0.72), a_color, bloom);
-        col = mix(col, vec3(1.0), front * 0.35);
-        rPx *= (1.0 + front * 0.45);
+        // Phase 3: crisp block-by-block island coloring (each domain lights up whole!)
+        float t = (st2 - 0.62) / 0.38;
+        float pSlot = (a_part >= 0.0 && u_partCount > 1.0) ? fract(a_part * 0.6180339) * 0.74 : 0.0;
+        float lit = (layer == 0) ? 1.0 : smoothstep(pSlot, pSlot + 0.16, t);
+        float pop = (layer == 0) ? 0.0 : sin(lit * 3.1415926);
+        if (isBoundaryNode) {
+          col = mix(vec3(1.0, 0.78, 0.20), a_color, 0.32 * lit);
+          rPx *= (1.35 - 0.20 * lit);
+          alpha = 1.0;
+          hi = 0.75;
+        } else {
+          col = mix(vec3(0.14, 0.22, 0.34), a_color, lit);
+          col = mix(col, vec3(1.0), pop * 0.38);
+          rPx *= (0.72 + 0.28 * lit + pop * 0.45);
+          alpha = mix(0.14, alpha, lit);
+          hi = max(hi, pop * 0.65);
+        }
       }
     }
-    // Stage 3: Newton-Schur 3-beat parallel iteration
+    // Stage 3: Newton-Schur 3-beat alternating spotlight (outer green <-> core gold <-> outer blue!)
     else if (u_stage == 3) {
+      float bt = clamp(u_beatT, 0.0, 1.0);
+      float pulse = 0.55 + 0.45 * sin(bt * 3.1415926);
       if (u_beat == 0) {
-        if (layer != 0) {
-          float front = exp(-pow((u_beatT - a_timing.y) * 5.0, 2.0));
-          col = mix(col, vec3(0.05, 0.96, 0.84), front * 0.8);
-          rPx *= (1.0 + front * 0.55);
-          hi = max(hi, front * 0.7);
+        // Beat 1: Outer dist/MG domains blaze EMERALD GREEN; Main Grid dimmed!
+        if (layer == 0) {
+          col = vec3(0.16, 0.28, 0.44);
+          alpha = 0.18;
+          rPx *= 0.85;
         } else {
-          alpha *= 0.55;
+          col = mix(vec3(0.0, 0.78, 0.62), vec3(0.32, 1.0, 0.88), 0.45 * pulse);
+          rPx *= (1.05 + 0.24 * pulse);
+          alpha = 0.92;
+          hi = 0.45 * pulse;
         }
       } else if (u_beat == 1) {
-        float pulse = sin(u_beatT * 3.1415926);
+        // Beat 2: INVERT! Outer dist/MG go DARK; Main Grid squares & boundary diamonds blaze GOLD!
         if (layer == 0 || isTie || isPcc || isBound) {
-          col = mix(col, vec3(0.99, 0.79, 0.25), 0.78 * pulse + 0.18);
-          rPx *= (1.0 + 0.48 * pulse);
-          hi = pulse;
+          col = mix(vec3(1.0, 0.76, 0.14), vec3(1.0, 0.95, 0.62), 0.55 * pulse);
+          rPx *= (1.32 + 0.42 * pulse);
+          alpha = 1.0;
+          hi = 1.05;
         } else {
-          alpha *= 0.38;
+          col = vec3(0.09, 0.16, 0.26);
+          alpha = 0.12;
+          rPx *= 0.80;
         }
       } else {
-        if (layer != 0) {
-          float target = 1.0 - u_beatT;
-          float front = exp(-pow((target - a_timing.y) * 5.0, 2.0));
-          col = mix(col, vec3(0.42, 0.86, 1.0), front * 0.85);
-          rPx *= (1.0 + front * 0.55);
-          hi = max(hi, front * 0.75);
+        // Beat 3: Outer dist/MG refresh bright ICE BLUE (back-substitution voltage update)
+        if (layer == 0) {
+          col = vec3(0.28, 0.72, 1.0);
+          alpha = 0.65;
+        } else {
+          col = mix(a_color, vec3(0.28, 0.85, 1.0), 0.58 * (1.0 - bt * 0.4));
+          rPx *= (1.02 + 0.22 * pulse);
+          alpha = 0.92;
+          hi = 0.38 * pulse;
         }
       }
     }
@@ -649,7 +724,8 @@
     vec2 s1 = vec2(u_offset.x + a_p1.x * u_scale, u_offset.y - a_p1.y * u_scale);
     vec2 d = s1 - s0;
     float len = length(d);
-    if (len < 7.0) {
+    float minLen = (u_stage == 3) ? 3.2 : 7.0;
+    if (len < minLen) {
       gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
       v_color = vec4(0.0);
       return;
@@ -873,10 +949,15 @@
       // 4-stage animation state
       this.stage = 4;               // 1=import, 2=partition, 3=solve, 4=flow
       this.stageT = 1.0;
+      this.stageStartT = 0.0;
       this.stagePlaying = false;
       this.stageStartMs = 0;
       this.stageDurationMs = 1500;
       this.stageQueue = [];
+      this.liveMode = null;         // null | 'partition-scan' | 'partition-cut' | 'solve'
+      this.liveStartMs = 0;
+      this.livePartCount = 0;
+      this.livePhaseLabel = '';
       this.solveBeat = 0;           // 0=elim, 1=coord, 2=backsub
       this.solveBeatT = 0;
       this.solveIterIdx = 0;
@@ -899,8 +980,25 @@
       this.dirty = true;
       this.isWebGL = false;
       this._initGL();
+      this._bindContextRecovery();
       this._bindEvents();
       this._startLoop();
+    }
+
+    _bindContextRecovery() {
+      this.canvas.addEventListener('webglcontextlost', (ev) => {
+        ev.preventDefault();
+        this.dirty = true;
+      }, false);
+      this.canvas.addEventListener('webglcontextrestored', () => {
+        this._initGL();
+        if (this.isWebGL && this.g) {
+          this._rebuildStylesAndColors();
+          this._uploadStaticAndDynamic();
+          if (this.g.solved) this._rebuildParticles();
+        }
+        this.dirty = true;
+      }, false);
     }
 
     _initGL() {
@@ -944,13 +1042,13 @@
 
         this.uEdge = this._uniforms(this.edgeProg, [
           'u_res', 'u_offset', 'u_scale', 'u_time', 'u_selectedPart',
-          'u_stage', 'u_stageT', 'u_beat', 'u_beatT', 'u_lodAlpha', 'u_layerMask',
+          'u_stage', 'u_stageT', 'u_beat', 'u_beatT', 'u_lodAlpha', 'u_layerMask', 'u_partCount',
         ]);
         this.uRibbon = this._uniforms(this.ribbonProg, ['u_res', 'u_offset', 'u_scale']);
         this.uNode = this._uniforms(this.nodeProg, [
           'u_res', 'u_offset', 'u_scale', 'u_dpr', 'u_time', 'u_selectedPart',
           'u_selectedBus', 'u_hoverBus', 'u_stage', 'u_stageT', 'u_beat', 'u_beatT',
-          'u_busScale', 'u_layerMask',
+          'u_busScale', 'u_layerMask', 'u_partCount',
         ]);
         this.uPart = this._uniforms(this.partProg, [
           'u_res', 'u_offset', 'u_scale', 'u_time', 'u_selectedPart',
@@ -1007,6 +1105,7 @@
       this.particleCount = 0;
       this.stageQueue = [];
       this.stagePlaying = false;
+      this.liveMode = null;
       this.dirty = true;
     }
 
@@ -1020,8 +1119,16 @@
 
       const partIdx = new Int32Array(n);
       partIdx.fill(-1);
+      const busDepthArr = arrays.bus_depth || new Float32Array(n);
       const busWave = new Float32Array(n);
-      busWave.fill(0.5);
+      for (let i = 0; i < n; i++) busWave[i] = clamp(1.0 - (busDepthArr[i] || 0), 0.0, 1.0);
+      const ef = arrays.edge_flags || new Uint8Array(m);
+      const previewTies = [];
+      for (let i = 0; i < m; i++) {
+        if (ef[i] & (EDGE_FLAG_MAIN_DIST | EDGE_FLAG_DIST_MG | EDGE_FLAG_CUT | EDGE_FLAG_CROSS_PART)) {
+          previewTies.push(i);
+        }
+      }
 
       this.g = {
         solved: false,
@@ -1070,7 +1177,7 @@
         partCenters: [],
         partBounds: [],
         overloadEdges: new Uint32Array(0),
-        cutEdges: new Uint32Array(0),
+        cutEdges: new Uint32Array(previewTies),
         iterCount: 0,
         iterNumbers: [],
         iterResiduals: [],
@@ -1097,13 +1204,14 @@
       this._rebuildStylesAndColors();
       if (this.isWebGL) this._uploadStaticAndDynamic();
       this.fit(false);
-      // Launch Stage 1 radial reveal automatically on import!
-      this.playStageSequence([{ stage: 1, durationMs: 1250 }]);
+      // Fast snappy reveal on import (no sluggish waiting!)
+      this.playStageSequence([{ stage: 1, durationMs: 420 }]);
       return header;
     }
 
-    applyResult(buffer, playChoreography = true) {
+    applyResult(buffer, mode = false) {
       if (!this.g) return null;
+      this.liveMode = null;
       const { header, arrays } = decodeGMS2(buffer);
       const g = this.g;
       if (header.bus_count !== g.n || header.edge_count !== g.m) {
@@ -1163,11 +1271,17 @@
       }
       this.flowRunning = true;
 
-      if (playChoreography) {
+      if (mode === true) {
         const iterDur = clamp((g.iterCount || 5) * 620, 1800, 4200);
         this.playStageSequence([
           { stage: 2, durationMs: 2600 },
           { stage: 3, durationMs: iterDur },
+          { stage: 4, durationMs: 0 },
+        ]);
+      } else if (mode === 'bloom') {
+        // Brisk real partition-color reveal (~0.95 s) straight into Stage 4 steady state
+        this.playStageSequence([
+          { stage: 2, startT: 0.62, durationMs: g.n > 20000 ? 1100 : 820 },
           { stage: 4, durationMs: 0 },
         ]);
       } else {
@@ -1432,14 +1546,18 @@
         }
       }
 
-      // 2. Stage 2 cut-edge golden/crimson laser flash
-      if (this.stage === 2 && this.stageT >= 0.32 && g.cutEdges.length && selP < 0) {
+      // 2. Stage 2 cut-edge golden/crimson laser flash (bold & unmistakable!)
+      if (this.stage === 2 && this.stageT >= 0.30 && g.cutEdges.length && selP < 0) {
         const cap = Math.min(g.cutEdges.length, 4000);
-        const inCutPhase = this.stageT < 0.64;
-        const p = inCutPhase ? (0.55 + 0.45 * Math.sin((this.stageT - 0.32) * 34.0)) : 0.65;
+        const inCutPhase = this.stageT < 0.62;
+        const p = inCutPhase ? (0.5 + 0.5 * Math.sin((this.stageT - 0.30) * 44.0)) : 0.55;
         for (let k = 0; k < cap; k++) {
           const ei = g.cutEdges[k];
-          items.push([ei, 1.0, inCutPhase ? (0.45 + 0.32 * p) : 0.76, inCutPhase ? 0.22 : 0.20, inCutPhase ? 0.95 : 0.65, inCutPhase ? (2.6 + 2.2 * p) : 2.0]);
+          const isTrueCut = (g.edgeFlags[ei] & EDGE_FLAG_CUT) !== 0;
+          const hw = inCutPhase ? ((isTrueCut ? 4.4 : 3.2) + 2.8 * p) : (isTrueCut ? 3.2 : 2.1);
+          const cg = inCutPhase ? (isTrueCut ? 0.25 + 0.25 * p : 0.52 + 0.30 * p) : 0.76;
+          const cb = inCutPhase ? (isTrueCut ? 0.30 : 0.16) : 0.20;
+          items.push([ei, 1.0, cg, cb, inCutPhase ? 0.98 : 0.76, hw]);
         }
       }
 
@@ -1642,8 +1760,10 @@
     }
 
     setStage(stage, progress = 1.0, playing = false) {
+      this.liveMode = null;
       this.stageQueue = [];
       this.stage = stage;
+      this.stageStartT = 0.0;
       this.stageT = clamp(progress, 0, 1);
       this.stagePlaying = playing;
       this.stageStartMs = performance.now();
@@ -1654,16 +1774,83 @@
 
     playStageSequence(seq) {
       if (!seq || !seq.length) return;
+      this.liveMode = null;
       this.stageQueue = seq.slice(1);
       const first = seq[0];
       this.stage = first.stage;
+      this.stageStartT = clamp(first.startT || 0.0, 0, 0.99);
       this.stageDurationMs = first.durationMs || 0;
       this.stageStartMs = performance.now();
-      this.stageT = this.stageDurationMs > 0 ? 0.0 : 1.0;
+      this.stageT = this.stageDurationMs > 0 ? this.stageStartT : 1.0;
       this.stagePlaying = this.stageDurationMs > 0;
       if (this.stage === 3) { this.solveIterIdx = 0; this.solveBeat = 0; this.solveBeatT = 0; }
       if (this.stage === 4) this.flowRunning = true;
       if (this.cb.onStageChange) this.cb.onStageChange(this.stage, this.stageT, this.solveIterIdx, this.solveBeat);
+      this.dirty = true;
+    }
+
+    // ── Real-Time Live Solve Animations (synced directly to SSE backend phases) ──
+    startLivePartitionScan() {
+      if (!this.g) return;
+      this.selectedPartIdx = -1;
+      this._refreshNeighborBits();
+      this.stageQueue = [];
+      this.stagePlaying = false;
+      this.liveMode = 'partition-scan';
+      this.liveStartMs = performance.now();
+      this.livePartCount = 0;
+      this.livePhaseLabel = '分区中 · 识别弱耦合支路与边界节点';
+      this.stage = 2;
+      this.stageT = 0.01;
+      this.g.iterNumbers = [];
+      this.g.iterResiduals = [];
+      this.g.iterCount = 0;
+      this.dirty = true;
+    }
+
+    setLivePartitionCut(partCount = 0) {
+      if (!this.g) return;
+      this.stageQueue = [];
+      this.stagePlaying = false;
+      this.liveMode = 'partition-cut';
+      this.liveStartMs = performance.now();
+      this.livePartCount = partCount || this.g.partCount || 0;
+      this.livePhaseLabel = this.livePartCount
+        ? `切网完成 · ${this.livePartCount} 个计算域 · 已锁定边界节点`
+        : '切网中 · 锁定边界节点与跨区割边';
+      this.stage = 2;
+      this.stageT = 0.34;
+      this.dirty = true;
+    }
+
+    setLiveSolvePhase(iterNum = 1, beatIdx = 0, label = '') {
+      if (!this.g) return;
+      this.stageQueue = [];
+      this.stagePlaying = false;
+      this.liveMode = 'solve';
+      this.liveStartMs = performance.now();
+      this.stage = 3;
+      this.solveBeat = clamp(beatIdx, 0, 2);
+      this.solveBeatT = 0.05;
+      this.solveIterIdx = Math.max(0, (this.g.iterResiduals?.length || 1) - 1);
+      this.livePhaseLabel = label || `实时求解 · 第 ${iterNum} 轮`;
+      this.dirty = true;
+    }
+
+    pushLiveIteration(iterNum, residualMva) {
+      if (!this.g || !Number.isFinite(Number(residualMva))) return;
+      if (!Array.isArray(this.g.iterNumbers)) this.g.iterNumbers = [];
+      if (!Array.isArray(this.g.iterResiduals)) this.g.iterResiduals = [];
+      this.g.iterNumbers.push(Number(iterNum) || this.g.iterNumbers.length + 1);
+      this.g.iterResiduals.push(Number(residualMva));
+      this.g.iterCount = this.g.iterResiduals.length;
+      this.solveIterIdx = this.g.iterResiduals.length - 1;
+      this.dirty = true;
+    }
+
+    stopLiveMode() {
+      this.liveMode = null;
+      this.livePhaseLabel = '';
       this.dirty = true;
     }
 
@@ -1952,24 +2139,30 @@
     // ── Render Loop ─────────────────────────────────────────────────────
     _startLoop() {
       const step = (now) => {
+        // Schedule next frame FIRST so a single transient draw error can NEVER freeze the canvas!
+        this.rafId = requestAnimationFrame(step);
         this._fpsFrames++;
         if (now - this._fpsLast >= 600) {
-          this.fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLast));
+          this.fps = Math.round((this._fpsFrames * 1000) / Math.max(1, now - this._fpsLast));
           this._fpsFrames = 0;
           this._fpsLast = now;
         }
-        this._tickAnimations(now);
-        const continuous = this.g && (
-          this.stagePlaying ||
-          this.flyAnim ||
-          this.selectedPartIdx >= 0 ||
-          (this.g.solved && (this.flowRunning || this.g.overloadEdges.length > 0))
-        );
-        if (this.dirty || continuous) {
-          this.dirty = false;
-          this._render(now);
+        try {
+          this._tickAnimations(now);
+          const continuous = this.g && (
+            this.liveMode !== null ||
+            this.stagePlaying ||
+            this.flyAnim ||
+            this.selectedPartIdx >= 0 ||
+            (this.g.solved && (this.flowRunning || this.g.overloadEdges.length > 0))
+          );
+          if (this.dirty || continuous) {
+            this.dirty = false;
+            this._render(now);
+          }
+        } catch (err) {
+          console.error('Topology render frame error:', err);
         }
-        this.rafId = requestAnimationFrame(step);
       };
       this.rafId = requestAnimationFrame(step);
     }
@@ -1986,9 +2179,30 @@
         this.dirty = true;
       }
 
+      if (this.liveMode && this.g) {
+        // rAF `now` (vsync start) can be a few ms earlier than performance.now() stamped on click!
+        const dt = Math.max(0, now - this.liveStartMs);
+        if (this.liveMode === 'partition-scan') {
+          this.stage = 2;
+          const cyc = (dt % 1250) / 1250;
+          this.stageT = clamp(cyc * 0.31, 0.0, 0.31);
+        } else if (this.liveMode === 'partition-cut') {
+          this.stage = 2;
+          const cyc = (dt % 900) / 900;
+          this.stageT = clamp(0.33 + cyc * 0.28, 0.33, 0.61);
+        } else if (this.liveMode === 'solve') {
+          this.stage = 3;
+          this.solveBeatT = clamp((dt % 480) / 480, 0.0, 1.0);
+          this.stageT = this.solveBeatT;
+        }
+        this.dirty = true;
+        return;
+      }
+
       if (this.stagePlaying && this.stageDurationMs > 0) {
-        const effDur = this.stageDurationMs / (this.stage === 3 ? this.solveSpeed : 1.0);
-        const t = clamp((now - this.stageStartMs) / Math.max(120, effDur), 0, 1);
+        const effDur = this.stageDurationMs / ((this.stage === 2 || this.stage === 3) ? this.solveSpeed : 1.0);
+        const u = clamp((now - this.stageStartMs) / Math.max(120, effDur), 0, 1);
+        const t = this.stageStartT + (1.0 - this.stageStartT) * u;
         this.stageT = t;
         if (this.stage === 3 && this.g) {
           const iters = Math.max(1, this.g.iterCount || 5);
@@ -2000,13 +2214,14 @@
           this.solveBeatT = pos - bi;
         }
         if (this.cb.onStageTick) this.cb.onStageTick(this.stage, this.stageT, this.solveIterIdx, this.solveBeat);
-        if (t >= 1) {
+        if (u >= 1) {
           if (this.stageQueue.length > 0) {
             const nxt = this.stageQueue.shift();
             this.stage = nxt.stage;
+            this.stageStartT = clamp(nxt.startT || 0.0, 0, 0.99);
             this.stageDurationMs = nxt.durationMs || 0;
             this.stageStartMs = now;
-            this.stageT = this.stageDurationMs > 0 ? 0 : 1;
+            this.stageT = this.stageDurationMs > 0 ? this.stageStartT : 1;
             this.stagePlaying = this.stageDurationMs > 0;
             if (this.stage === 3) { this.solveIterIdx = 0; this.solveBeat = 0; this.solveBeatT = 0; }
             if (this.stage === 4) this.flowRunning = true;
@@ -2036,6 +2251,7 @@
 
     _renderWebGL(nowSec) {
       const gl = this.gl, g = this.g;
+      if (!gl || gl.isContextLost()) return;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clearColor(0.0, 0.0, 0.0, 0.0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -2073,6 +2289,7 @@
       gl.uniform1f(this.uEdge.u_beatT, this.solveBeatT);
       gl.uniform1f(this.uEdge.u_lodAlpha, lodAlpha);
       gl.uniform4f(this.uEdge.u_layerMask, lm[0], lm[1], lm[2], lm[3]);
+      gl.uniform1f(this.uEdge.u_partCount, Math.max(1, g.partCount || 1));
       gl.drawArraysInstanced(gl.LINES, 0, 2, g.m);
 
       // 2. Thick antialiased glow ribbons (main backbone / cut edges / overloads / selected partition)
@@ -2121,6 +2338,7 @@
       gl.uniform1f(this.uNode.u_beatT, this.solveBeatT);
       gl.uniform1f(this.uNode.u_busScale, busScale);
       gl.uniform4f(this.uNode.u_layerMask, lm[0], lm[1], lm[2], lm[3]);
+      gl.uniform1f(this.uNode.u_partCount, Math.max(1, g.partCount || 1));
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, g.n);
 
       gl.bindVertexArray(null);
@@ -2182,8 +2400,23 @@
         ctx.stroke();
       }
 
-      // Overloaded edges
-      if (g.solved && g.overloadEdges.length) {
+      // Stage 2 cut-edge flash & coloring wave in Canvas 2D fallback too!
+      if (this.stage === 2 && (g.solved || this.liveMode) && g.cutEdges.length && this.stageT >= 0.30) {
+        const inCut = this.stageT < 0.62;
+        const cp = 0.5 + 0.5 * Math.sin(this.stageT * 42.0);
+        ctx.strokeStyle = inCut ? `rgba(255,${Math.round(130 + 75 * cp)},48,0.95)` : 'rgba(245,183,49,0.75)';
+        ctx.lineWidth = inCut ? (2.6 + 2.2 * cp) : 1.8;
+        ctx.beginPath();
+        for (let k = 0; k < Math.min(g.cutEdges.length, 1500); k++) {
+          const ei = g.cutEdges[k], u = g.edgeFrom[ei], v = g.edgeTo[ei];
+          ctx.moveTo(this.offset.x + pos[u * 2] * this.scale, this.offset.y - pos[u * 2 + 1] * this.scale);
+          ctx.lineTo(this.offset.x + pos[v * 2] * this.scale, this.offset.y - pos[v * 2 + 1] * this.scale);
+        }
+        ctx.stroke();
+      }
+
+      // Overloaded edges (only in steady-state Stage 4)
+      if (g.solved && g.overloadEdges.length && this.stage === 4) {
         ctx.strokeStyle = `rgba(255,77,94,${0.65 + 0.35 * blink})`;
         ctx.lineWidth = 2.5 + blink;
         ctx.beginPath();
@@ -2201,9 +2434,30 @@
         if (!this._busVisible(i)) continue;
         const x = this.offset.x + pos[i * 2] * this.scale, y = this.offset.y - pos[i * 2 + 1] * this.scale;
         if (x < -12 || x > this.width + 12 || y < -12 || y > this.height + 12) continue;
-        const dim = selP >= 0 && g.partIdx[i] !== selP;
+        const dim = (selP >= 0 && g.partIdx[i] !== selP)
+          || (this.stage === 2 && this.stageT >= 0.32 && this.stageT < 0.62 && g.busLayer[i] !== 0 && !(g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)));
         const layer = g.busLayer[i];
-        ctx.fillStyle = dim ? 'rgba(90,120,152,0.13)' : `rgb(${nc[i * 3]},${nc[i * 3 + 1]},${nc[i * 3 + 2]})`;
+        let fillC = dim ? 'rgba(90,120,152,0.14)' : `rgb(${nc[i * 3]},${nc[i * 3 + 1]},${nc[i * 3 + 2]})`;
+        if (this.stage === 2 && (g.solved || this.liveMode) && layer !== 0) {
+          const isBN = (g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)) !== 0;
+          if (this.stageT < 0.32) {
+            fillC = isBN ? '#ffd147' : 'rgba(60, 92, 128, 0.36)';
+          } else if (this.stageT < 0.62) {
+            fillC = isBN ? '#ff7043' : 'rgba(30, 50, 76, 0.16)';
+          } else {
+            const lt = (this.stageT - 0.62) / 0.38;
+            const pi = g.partIdx[i];
+            const slot = pi >= 0 ? ((pi * 0.6180339) % 1) * 0.74 : 0;
+            if (isBN) fillC = '#ffd147';
+            else if (lt < slot) fillC = 'rgba(30, 50, 76, 0.16)';
+          }
+        } else if (this.stage === 3 && (g.solved || this.liveMode)) {
+          const isBN = (g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)) !== 0;
+          if (this.solveBeat === 0) fillC = layer === 0 ? 'rgba(40,68,105,0.18)' : '#00e6b8';
+          else if (this.solveBeat === 1) fillC = (layer === 0 || isBN) ? '#ffd147' : 'rgba(25,42,68,0.12)';
+          else fillC = layer === 0 ? '#4ca8e8' : '#38bdf8';
+        }
+        ctx.fillStyle = fillC;
         if (layer === 0) {
           const s = dim ? 3.5 : 6.0;
           ctx.fillRect(x - s * 0.5, y - s * 0.5, s, s);
@@ -2230,40 +2484,112 @@
       const fitScale = (this.width * 0.82) / spanW;
       const zoomRatio = this.scale / Math.max(fitScale, 1e-4);
 
-      // Stage 1: expanding cyan radar reveal ring
-      if (this.stage === 1 && this.stagePlaying && this.stageT < 0.98) {
-        const c = this.worldToScreen(0, 0);
-        const maxR = Math.hypot(g.bounds[1] - g.bounds[0], g.bounds[3] - g.bounds[2]) * 0.55 * this.scale;
-        const rr = maxR * this.stageT * 1.12;
-        ctx.save();
-        ctx.strokeStyle = `rgba(0, 214, 198, ${(1 - this.stageT) * 0.55})`;
-        ctx.lineWidth = 2.0;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, rr, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
+      // Stage 1: clean reveal (no dashed radar circle!)
 
-      // Stage 2: cut-edge spark pulses
-      if (this.stage === 2 && this.stageT >= 0.34 && this.stageT <= 0.68 && g.cutEdges.length) {
-        const u = (this.stageT - 0.34) / 0.34;
-        const maxSparks = Math.min(g.cutEdges.length, 48);
-        const stride = Math.max(1, Math.floor(g.cutEdges.length / maxSparks));
-        ctx.save();
-        for (let k = 0; k < g.cutEdges.length; k += stride) {
-          const ei = g.cutEdges[k];
-          const a = g.edgeFrom[ei], b = g.edgeTo[ei];
-          const mx = 0.5 * (g.pos[a * 2] + g.pos[b * 2]), my = 0.5 * (g.pos[a * 2 + 1] + g.pos[b * 2 + 1]);
-          const sp = this.worldToScreen(mx, my);
-          if (sp.x < -10 || sp.x > this.width + 10 || sp.y < -10 || sp.y > this.height + 10) continue;
-          const r = 4 + u * 13;
-          ctx.strokeStyle = `rgba(245, 183, 49, ${(1 - u) * 0.85})`;
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
-          ctx.stroke();
+      // Stage 2: boundary-node probe diamonds & cut-edge severance markers (NO radar circle!)
+      if (this.stage === 2 && (g.solved || this.liveMode)) {
+        const st2 = clamp(this.stageT, 0, 1);
+        const totalCuts = g.cutEdges.length;
+        if (totalCuts > 0 && st2 < 0.68) {
+          const maxMark = Math.min(totalCuts, 72);
+          const stride = Math.max(1, Math.floor(totalCuts / maxMark));
+          ctx.save();
+          if (st2 < 0.32) {
+            // Phase 1: probe diamonds sweeping sequentially across real candidate boundary nodes
+            const u = clamp(st2 / 0.32, 0, 1);
+            const activeHead = u * totalCuts;
+            for (let k = 0; k < totalCuts; k += stride) {
+              const ei = g.cutEdges[k];
+              const distIdx = Math.abs(((k - activeHead + totalCuts) % totalCuts));
+              const wrapped = Math.min(distIdx, totalCuts - distIdx);
+              const hot = wrapped < totalCuts * 0.22;
+              const uBus = g.edgeFrom[ei], vBus = g.edgeTo[ei];
+              for (const bi of [uBus, vBus]) {
+                if (g.busLayer[bi] === 0 && !hot) continue;
+                const sp = this.worldToScreen(g.pos[bi * 2], g.pos[bi * 2 + 1]);
+                if (sp.x < -12 || sp.x > this.width + 12 || sp.y < -12 || sp.y > this.height + 12) continue;
+                const dSz = hot ? 7.5 : 4.2;
+                ctx.strokeStyle = hot ? 'rgba(255, 214, 70, 0.96)' : 'rgba(245, 183, 49, 0.38)';
+                ctx.lineWidth = hot ? 1.8 : 1.0;
+                ctx.beginPath();
+                ctx.moveTo(sp.x, sp.y - dSz);
+                ctx.lineTo(sp.x + dSz, sp.y);
+                ctx.lineTo(sp.x, sp.y + dSz);
+                ctx.lineTo(sp.x - dSz, sp.y);
+                ctx.closePath();
+                ctx.stroke();
+              }
+            }
+          } else {
+            // Phase 2: lock boundary nodes with solid gold diamonds + dark gap & crimson X cut marks!
+            const u = clamp((st2 - 0.32) / 0.30, 0, 1);
+            const revealCount = Math.ceil(totalCuts * Math.min(1, u * 1.45));
+            for (let k = 0; k < revealCount; k += stride) {
+              const ei = g.cutEdges[k];
+              const isTrueCut = (g.edgeFlags[ei] & EDGE_FLAG_CUT) !== 0;
+              const a = g.edgeFrom[ei], b = g.edgeTo[ei];
+              const pa = this.worldToScreen(g.pos[a * 2], g.pos[a * 2 + 1]);
+              const pb = this.worldToScreen(g.pos[b * 2], g.pos[b * 2 + 1]);
+              const mx = 0.5 * (pa.x + pb.x), my = 0.5 * (pa.y + pb.y);
+              if (mx < -16 || mx > this.width + 16 || my < -16 || my > this.height + 16) continue;
+              // Dark severance notch + crisp crimson/gold X right on the cut midpoint
+              const cs = isTrueCut ? 6.0 : 3.8;
+              ctx.fillStyle = 'rgba(4, 13, 27, 0.92)';
+              ctx.beginPath();
+              ctx.arc(mx, my, cs + 2.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = isTrueCut ? '#ff4d5e' : '#fbbf24';
+              ctx.lineWidth = isTrueCut ? 2.1 : 1.45;
+              ctx.beginPath();
+              ctx.moveTo(mx - cs, my - cs); ctx.lineTo(mx + cs, my + cs);
+              ctx.moveTo(mx + cs, my - cs); ctx.lineTo(mx - cs, my + cs);
+              ctx.stroke();
+              // Locked gold diamond rings on both boundary endpoints
+              for (const ep of [pa, pb]) {
+                const ds = isTrueCut ? 5.8 : 4.2;
+                ctx.strokeStyle = '#ffd147';
+                ctx.lineWidth = 1.3;
+                ctx.beginPath();
+                ctx.moveTo(ep.x, ep.y - ds); ctx.lineTo(ep.x + ds, ep.y);
+                ctx.lineTo(ep.x, ep.y + ds); ctx.lineTo(ep.x - ds, ep.y);
+                ctx.closePath();
+                ctx.stroke();
+              }
+            }
+          }
+          ctx.restore();
         }
+        // Floating sub-step progress pill (3 distinct partitioning steps)
+        const stepTxt = this.liveMode && this.livePhaseLabel
+          ? this.livePhaseLabel
+          : st2 < 0.32
+            ? '切网步骤 1 · 评估支路耦合度与候选边界节点'
+            : st2 < 0.62
+              ? `切网步骤 2 · 锁定边界节点并切断 ${totalCuts} 条跨区联络`
+              : `切网步骤 3 · ${g.partCount} 个计算域逐块独立着色`;
+        const accent = st2 < 0.32 ? '#f59e0b' : st2 < 0.62 ? '#ff5a67' : '#38bdf8';
+        ctx.save();
+        ctx.font = '600 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+        const tw = ctx.measureText(stepTxt).width;
+        const bw = tw + 34, bh = 32;
+        const bx = (this.width - bw) * 0.5, by = 58;
+        ctx.fillStyle = 'rgba(4, 15, 34, 0.93)';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 16);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(bx + 14, by + 14, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#edf6ff';
+        ctx.fillText(stepTxt, bx + 24, by + 18);
+        ctx.fillStyle = 'rgba(56,189,248,0.18)';
+        ctx.fillRect(bx + 14, by + bh - 5, bw - 28, 2.2);
+        ctx.fillStyle = accent;
+        ctx.fillRect(bx + 14, by + bh - 5, (bw - 28) * st2, 2.2);
         ctx.restore();
       }
 
@@ -2287,7 +2613,7 @@
 
           // Pulsing concentric crimson sonar ring
           const ph = (nowSec * 1.45 + k * 0.19) % 1;
-          const ringR = 5 + ph * 16;
+          const ringR = Math.max(1, 5 + (ph < 0 ? ph + 1 : ph) * 16);
           ctx.strokeStyle = `rgba(255, 77, 94, ${(1 - ph) * 0.9})`;
           ctx.lineWidth = 1.7;
           ctx.beginPath();
@@ -2454,9 +2780,48 @@
         ctx.restore();
       }
 
-      // ── Stage 3 Floating Live Residual Sparkline ──────────────────────
-      if (this.stage === 3 && g.iterResiduals.length > 0) {
-        this._drawResidualSparkline(ctx, g);
+      // ── Stage 3: 3-Beat Newton-Schur Step Lamp + Live Residual Sparkline (NO radar circle!) ──
+      if (this.stage === 3) {
+        const beatDefs = [
+          ['① 外围各区消元', '#00e6b8'],
+          ['② 主网边界协调', '#ffd147'],
+          ['③ 修正并行回代', '#38bdf8'],
+        ];
+        ctx.save();
+        ctx.font = '600 11.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+        const padX = 12, gap = 8;
+        const segW = beatDefs.map(([lbl]) => ctx.measureText(lbl).width + padX * 2);
+        const totW = segW.reduce((a, b) => a + b, 0) + gap * 2 + 16;
+        const bh = 30;
+        let sx = (this.width - totW) * 0.5;
+        const by = 58;
+        ctx.fillStyle = 'rgba(4, 14, 32, 0.92)';
+        ctx.strokeStyle = 'rgba(100, 160, 215, 0.34)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(sx, by, totW, bh, 15);
+        ctx.fill();
+        ctx.stroke();
+        sx += 8;
+        beatDefs.forEach(([lbl, col], bi) => {
+          const w = segW[bi];
+          const active = this.solveBeat === bi;
+          if (active) {
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.roundRect(sx, by + 4, w, bh - 8, 11);
+            ctx.fill();
+            ctx.fillStyle = '#041222';
+          } else {
+            ctx.fillStyle = 'rgba(138, 168, 200, 0.48)';
+          }
+          ctx.fillText(lbl, sx + padX, by + 19);
+          sx += w + gap;
+        });
+        ctx.restore();
+        if (g.iterResiduals.length > 0) {
+          this._drawResidualSparkline(ctx, g);
+        }
       }
 
       // ── Hovered / Selected Glass Tooltip ──────────────────────────────
@@ -2467,10 +2832,10 @@
           const pi = g.partIdx[tipBus];
           const role = g.busLayer[tipBus] === 0 ? '■ 主网' : g.busLayer[tipBus] === 2 ? '★ 微网' : (g.busFlags[tipBus] & BUS_FLAG_PCC) ? '◆ PCC 边界' : '● 配网';
           const pName = pi >= 0 ? ` · ${g.partNames[pi]}` : (g.busLayer[tipBus] === 0 ? ' · 协调域' : '');
-          const line1 = `${role} ${g.busNames[tipBus]} (${g.busKv[tipBus]} kV)${pName}`;
+          const line1 = `${role} ${g.busNames[tipBus]} · ${g.busKv[tipBus]} kV${pName}`;
           const line2 = g.solved && g.vm && Number.isFinite(g.vm[tipBus])
             ? `V = ${g.vm[tipBus].toFixed(4)} pu · θ = ${g.va[tipBus].toFixed(2)}° · 负荷 ${g.busLoad[tipBus].toFixed(2)} MW`
-            : `母线 #${tipBus + 1} · 负荷 ${g.busLoad[tipBus].toFixed(2)} MW（点击「运行」求解）`;
+            : `母线 #${tipBus + 1} · 负荷 ${g.busLoad[tipBus].toFixed(2)} MW · 待求解`;
           this._drawTooltip(ctx, sp.x + 12, sp.y - 12, line1, line2, pi >= 0 ? g.partColors[pi] : '#38bdf8');
         }
       } else if (this.hoverEdgeIdx >= 0 && this.hoverEdgeIdx < g.m) {
@@ -2540,7 +2905,7 @@
       ctx.font = '600 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
       ctx.fillStyle = this.solveBeat === 1 ? '#f5b731' : this.solveBeat === 0 ? '#00e6c3' : '#52c8ff';
       const curIter = g.iterNumbers[this.solveIterIdx] ?? (this.solveIterIdx + 1);
-      ctx.fillText(`第 ${curIter}/${n} 轮 · ${beatNames[this.solveBeat]}`, bx + 10, by + 16);
+      ctx.fillText(`第 ${curIter} 轮 · 共 ${n} 轮 · ${beatNames[this.solveBeat]}`, bx + 10, by + 16);
 
       const logs = vals.map(v => Math.log10(Math.max(v, 1e-12)));
       const lo = Math.min(...logs) - 0.5, hi = Math.max(...logs) + 0.5, span = Math.max(hi - lo, 1);
