@@ -1,8 +1,10 @@
-"""Dataset registry and isolated calculation jobs with replayable real events."""
+"""Stateless in-memory dataset staging and isolated calculation jobs (zero disk hoarding)."""
 from __future__ import annotations
+import atexit
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import gc
 import hashlib
 import json
 import os
@@ -92,22 +94,65 @@ def normalize_datasets(records):
 
 
 class JobService:
-    def __init__(self, runtime=None, raw_dir=None):
-        self.runtime = Path(runtime or ROOT / 'runtime')
+    def __init__(self, runtime=None, raw_dir=None, max_datasets=None, retained_jobs=None):
+        self._temp_dir = None
+        if runtime is None:
+            self._temp_dir = tempfile.TemporaryDirectory(prefix='gmss-ephemeral-')
+            self.runtime = Path(self._temp_dir.name)
+            atexit.register(self._cleanup_temp)
+        else:
+            self.runtime = Path(runtime)
+            self.runtime.mkdir(parents=True, exist_ok=True)
         self.raw_dir = Path(raw_dir or ROOT / 'datasets/shijiazhuang')
-        self.runtime.mkdir(parents=True, exist_ok=True)
         self.jobs = {}
         self.lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='powerflow')
-        self.registry_path = self.runtime / 'datasets.json'
-        self.layout_cache_dir = self.runtime / 'layout_cache'
         self.preview_cache = {}
         self.preview_coords = {}
-        self.imported = normalize_datasets(json.loads(self.registry_path.read_text()) if self.registry_path.exists() else [])
-        self.retained_jobs = max(1, int(os.environ.get('GMSS_RETAIN_JOBS', '2')))
+        self.imported = []
+        self.max_datasets = max(1, int(max_datasets if max_datasets is not None else os.environ.get('GMSS_MAX_DATASETS', '2')))
+        self.retained_jobs = max(1, int(retained_jobs if retained_jobs is not None else os.environ.get('GMSS_RETAIN_JOBS', '1')))
+
+    def _cleanup_temp(self):
+        td = getattr(self, '_temp_dir', None)
+        if td is not None:
+            self._temp_dir = None
+            try:
+                td.cleanup()
+            except Exception:
+                pass
+
+    def close(self):
+        self.executor.shutdown(wait=True)
+        with self.lock:
+            self.jobs.clear()
+            self.preview_cache.clear()
+            self.preview_coords.clear()
+            for ds in self.imported:
+                folder = self.runtime / 'uploads' / ds['id'].removeprefix('upload-')
+                shutil.rmtree(folder, ignore_errors=True)
+            self.imported.clear()
+        self._cleanup_temp()
+
+    def _prune_uploads_locked(self):
+        """Immediately delete old ephemeral upload directories so disk never grows."""
+        active_ds = {t['dataset_id'] for t in self.jobs.values() if t['status'] in ('queued', 'running')}
+        if len(self.imported) <= self.max_datasets:
+            return
+        keep = []
+        removable = []
+        for idx, ds in enumerate(self.imported):
+            if idx >= len(self.imported) - self.max_datasets or ds['id'] in active_ds:
+                keep.append(ds)
+            else:
+                removable.append(ds)
+        self.imported = keep
+        for ds in removable:
+            folder = self.runtime / 'uploads' / ds['id'].removeprefix('upload-')
+            shutil.rmtree(folder, ignore_errors=True)
 
     def preview_snapshot(self, dataset_id, snapshot_id):
-        """Return GMS2 binary topology preview for instant import display (no solve required)."""
+        """Return GMS2 binary topology preview for instant import display (memory-only, no disk cache)."""
         dataset, snapshot, source = self.resolve(dataset_id, snapshot_id)
         if not source.is_file():
             raise ValueError('数据文件不存在')
@@ -118,16 +163,10 @@ class JobService:
             cached = self.preview_cache.get(key)
             if cached is not None:
                 return cached
-        frame, coords, _ = build_preview_bundle(source, label=label, cache_dir=self.layout_cache_dir)
+        frame, coords, _ = build_preview_bundle(source, label=label, cache_dir=None)
         with self.lock:
-            if len(self.preview_cache) >= 3:
-                oldest = next(iter(self.preview_cache))
-                self.preview_cache.pop(oldest, None)
-            if len(self.preview_coords) >= 4:
-                oldest_c = next(iter(self.preview_coords))
-                self.preview_coords.pop(oldest_c, None)
-            self.preview_cache[key] = frame
-            self.preview_coords[sha] = coords
+            self.preview_cache = {key: frame}
+            self.preview_coords = {sha: coords}
         return frame
 
     def _compact_event(self, event):
@@ -254,13 +293,10 @@ class JobService:
             dataset = finish_dataset({'id': f'upload-{folder_id}', 'label': folder_name, 'folder_name': folder_name,
                                       'builtin': False, 'files': file_list, 'snapshots': snapshots})
             with self.lock:
-                registry = self.imported + [dataset]
-                temporary = self.registry_path.with_suffix('.tmp')
-                temporary.write_text(json.dumps(registry, ensure_ascii=False, indent=2)+'\n')
-                temporary.replace(self.registry_path)
-                self.imported = registry
+                self.imported.append(dataset)
+                self._prune_uploads_locked()
         except Exception:
-            shutil.rmtree(root)
+            shutil.rmtree(root, ignore_errors=True)
             raise
         return public_dataset(dataset)
 
@@ -314,60 +350,40 @@ class JobService:
     def _work(self, task, source, label, builtin):
         work_started = time.perf_counter()
         task['status'] = 'running'
-        deferred_result_write = None
         try:
             with self.lock:
                 cached_coords = self.preview_coords.get(task.get('snapshot_sha256'))
             result = run_case(
                 source, task['algorithm'], lambda k, d: self.emit(task, k, d), label, builtin,
-                prepared_layout=cached_coords, cache_dir=self.layout_cache_dir,
+                prepared_layout=cached_coords, cache_dir=None,
             )
             calculation_done = time.perf_counter()
             result['run'].update(task_id=task['id'], **{k:task[k] for k in (
                 'dataset_id', 'dataset_name', 'snapshot_id', 'snapshot_time', 'snapshot_label',
                 'dataset_file_count', 'reference_file_count')}, excel_integrated=False)
-            task_dir = self.runtime / 'runs' / task['id']
-            task_dir.mkdir(parents=True, exist_ok=True)
-            is_large = result['scenario']['bus_count'] > 20000
-            if not is_large:
-                (task_dir / 'result.json').write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'))+'\n')
-            else:
-                deferred_result_write = (task_dir / 'result.json', result)
-            ready = time.perf_counter()
             task['timing'] = {'queue_ms': (work_started-task['started'])*1000,
                               'execution_ms': (calculation_done-work_started)*1000,
-                              'persistence_ms': (ready-calculation_done)*1000,
-                              'ready_ms': (ready-task['started'])*1000}
-            (task_dir / 'timing.json').write_text(json.dumps(task['timing'])+'\n')
+                              'persistence_ms': 0.0,
+                              'ready_ms': (calculation_done-task['started'])*1000}
             task['result'] = result
             self.emit(task, 'completed', {'run': self.result(task)['run'], 'message': '本次真实计算结果已就绪'})
         except Exception as error:
             self.emit(task, 'failed', {'message': f'计算失败：{error}', 'error': str(error)})
         finally:
-            task_dir = self.runtime / 'runs' / task['id']
-            task_dir.mkdir(parents=True, exist_ok=True)
-            if deferred_result_write is not None:
-                r_path, r_obj = deferred_result_write
-                t_p = time.perf_counter()
-                r_path.write_text(json.dumps(r_obj, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n')
-                if task.get('timing'):
-                    task['timing']['persistence_ms'] += (time.perf_counter() - t_p) * 1000
-                    (task_dir / 'timing.json').write_text(json.dumps(task['timing']) + '\n')
-            with (task_dir / 'events.jsonl').open('wb') as output:
-                for idx, ev in enumerate(task['events']):
-                    frame = self.full_frame_for(task, idx, ev)
-                    output.write(frame[frame.index(b'\n') + len(b'\ndata: '):-1])
             self.prune_completed()
 
     def prune_completed(self):
-        """Bound 100k payloads in memory; retain every result and event on disk."""
+        """Stateless memory bound: keep only the latest retained_jobs in RAM and write nothing to disk."""
+        evicted_large = False
         with self.lock:
-            resident = [t for t in self.jobs.values() if t['status'] in ('completed','failed') and not t.get('archived')]
-            for old in resident[:-self.retained_jobs]:
-                self.jobs[old['id']] = {
-                    **old, 'result': None, 'result_binary': None, 'result_summary': None,
-                    'events': [], 'event_frames': [], 'compact_frames': [], 'archived': True,
-                }
+            finished = [t for t in self.jobs.values() if t['status'] in ('completed', 'failed')]
+            for old in finished[:-self.retained_jobs]:
+                if old.get('bus_count_hint', 0) > 20000:
+                    evicted_large = True
+                self.jobs.pop(old['id'], None)
+            self._prune_uploads_locked()
+        if evicted_large:
+            gc.collect()
 
     def result_binary(self, task):
         if task.get('result_binary') is not None:
@@ -376,8 +392,7 @@ class JobService:
         if res is None:
             return None
         packed = pack_result_binary(res, self.events(task))
-        if not task.get('archived'):
-            task['result_binary'] = packed
+        task['result_binary'] = packed
         return packed
 
     def result_summary(self, task):
@@ -387,8 +402,7 @@ class JobService:
         if res is None:
             return None
         summary = build_run_summary(res, self.events(task))
-        if not task.get('archived'):
-            task['result_summary'] = summary
+        task['result_summary'] = summary
         return summary
 
     def result_table(self, task, kind, page=0, page_size=100, query='', tie_type='all'):
@@ -404,18 +418,12 @@ class JobService:
         return query_run_element(res, self.events(task), kind, element_id)
 
     def result(self, task):
-        if task.get('archived'):
-            result = json.loads((self.runtime/'runs'/task['id']/'result.json').read_text(encoding='utf-8'))
-        else:
-            result = task['result']
+        result = task['result']
         if result is not None and task.get('timing'):
             return {**result, 'run': {**result['run'], 'service_timing': task['timing']}}
         return result
 
     def events(self, task):
-        if task.get('archived'):
-            with (self.runtime/'runs'/task['id']/'events.jsonl').open(encoding='utf-8') as source:
-                return [json.loads(line) for line in source]
         return task['events']
 
     def export_result(self, task):

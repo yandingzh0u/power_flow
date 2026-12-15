@@ -31,7 +31,7 @@ class HttpTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.shutdown();cls.server.server_close();cls.server.service.executor.shutdown(wait=True)
+        cls.server.shutdown();cls.server.server_close();cls.server.service.close()
         cls.directory.cleanup()
 
     def request(self,path,payload=None):
@@ -134,7 +134,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.events(task)[-1]['type'],'completed')
             self.assertTrue(self.request(f"/api/runs/{task['task_id']}/result")['run']['source_unchanged'])
 
-    def test_queue_and_backend_timing_are_disjoint_and_survive_archiving(self):
+    def test_queue_and_backend_timing_are_disjoint_without_disk_persistence(self):
         dataset=self.upload_original()
         entered,release=threading.Event(),threading.Event()
         def blocker():
@@ -156,11 +156,12 @@ class HttpTests(unittest.TestCase):
         parse_event=next(event for event in events if 'model_parse_ms' in event)
         self.assertEqual(parse_event['type'],'log')
         self.assertEqual(parse_event['model_parse_ms'],run['model_parse_ms'])
+        self.assertEqual(timing['persistence_ms'],0.0)
         self.assertAlmostEqual(timing['queue_ms']+timing['execution_ms']+timing['persistence_ms'],timing['ready_ms'],places=7)
         self.assertEqual(events[-1]['run']['service_timing'],timing)
-        self.assertEqual(json.loads((Path(self.directory.name)/'runs'/task['task_id']/'timing.json').read_text()),timing)
-        archived={**self.server.service.get(task['task_id']),'archived':True,'result':None}
-        self.assertEqual(self.server.service.result(archived)['run']['service_timing'],timing)
+        self.assertFalse((Path(self.directory.name)/'runs').exists())
+        self.assertFalse((Path(self.directory.name)/'layout_cache').exists())
+        self.assertFalse((Path(self.directory.name)/'datasets.json').exists())
 
     def test_invalid_archive_does_not_register_any_dataset(self):
         before=self.request('/api/datasets')
@@ -172,24 +173,29 @@ class HttpTests(unittest.TestCase):
         self.assertIn('压缩包',json.load(error.exception)['error'])
         self.assertEqual(self.request('/api/datasets'),before)
 
-    def test_historical_per_dat_registrations_group_by_folder_after_restart(self):
+    def test_stateless_service_ignores_disk_registry_and_evicts_old_uploads(self):
         from gmss.service import JobService
+        source = ROOT / 'datasets/shijiazhuang/13点sim2合并anony.dat'
+        raw_b64 = base64.b64encode(source.read_bytes()).decode()
         with tempfile.TemporaryDirectory() as directory:
-            files = [{'path':f'old/{h}点.dat','size_bytes':1} for h in ('13','20')]
-            records = [{'id':f'old-{h}', 'folder_id':'one-folder','folder_name':'old', 'files':files,
-                        'filename':f'{h}点.dat','path':f'{h}.dat','bus_count':2121,'branch_count':2127}
-                       for h in ('20','13')]
-            registry = Path(directory,'datasets.json');original=json.dumps(records);registry.write_text(original)
-            service = JobService(runtime=directory)
+            # Leftover datasets.json on disk is completely ignored in stateless mode.
+            Path(directory, 'datasets.json').write_text(json.dumps([{'id': 'old', 'label': 'old', 'snapshots': []}]))
+            service = JobService(runtime=directory, max_datasets=1, retained_jobs=1)
             try:
-                datasets = service.datasets()
-                self.assertEqual(len(datasets),1)
-                self.assertEqual(datasets[0]['id'],'upload-one-folder')
-                self.assertEqual([s['time'] for s in datasets[0]['snapshots']],['13:00','20:00'])
-                self.assertTrue(all('path' not in s for s in datasets[0]['snapshots']))
-                self.assertEqual(registry.read_text(),original)
+                self.assertEqual(service.datasets(), [])
+                first = service.import_folder([{'path': 'a/13点.dat', 'content': raw_b64}])
+                first_dir = Path(directory) / 'uploads' / first['id'].removeprefix('upload-')
+                self.assertTrue(first_dir.is_dir())
+                second = service.import_folder([{'path': 'b/13点.dat', 'content': raw_b64}])
+                second_dir = Path(directory) / 'uploads' / second['id'].removeprefix('upload-')
+                self.assertFalse(first_dir.exists())
+                self.assertTrue(second_dir.is_dir())
+                self.assertEqual([d['id'] for d in service.datasets()], [second['id']])
+                self.assertFalse((Path(directory) / 'runs').exists())
+                self.assertFalse((Path(directory) / 'layout_cache').exists())
             finally:
-                service.executor.shutdown(wait=True)
+                service.close()
+                self.assertFalse(second_dir.exists())
 
     def test_unlabelled_and_duplicate_times_remain_distinct_snapshots(self):
         data=(ROOT/'datasets/shijiazhuang/13点sim2合并anony.dat').read_bytes()
@@ -225,19 +231,17 @@ class HttpTests(unittest.TestCase):
             finally:
                 service.executor.shutdown(wait=True)
 
-    def test_historical_synthetic_registrations_stay_hidden_after_restart(self):
+    def test_ephemeral_default_service_never_touches_repo_runtime_dir(self):
         from gmss.service import JobService
-        with tempfile.TemporaryDirectory() as directory:
-            historical = {'id':'upload-old-synthetic','label':'old copy',
-                          'path':'old-copy.dat','synthetic':True,'builtin':False}
-            Path(directory,'datasets.json').write_text(json.dumps([historical]))
-            service = JobService(runtime=directory)
-            try:
-                self.assertEqual(service.datasets(), [])
-                with self.assertRaises(ValueError):
-                    service.resolve(historical['id'])
-            finally:
-                service.executor.shutdown(wait=True)
+        service = JobService(raw_dir=ROOT / 'absent')
+        temp_root = service.runtime
+        try:
+            self.assertNotEqual(temp_root.resolve(), (ROOT / 'runtime').resolve())
+            self.assertTrue(temp_root.is_dir())
+            self.assertEqual(service.datasets(), [])
+        finally:
+            service.close()
+        self.assertFalse(temp_root.exists())
 
     def test_cached_page_is_replaced_and_assets_have_revision_urls(self):
         # A browser that previously cached the pre-refactor page must get new HTML,
@@ -399,27 +403,22 @@ class HttpTests(unittest.TestCase):
             self.request(f"/api/runs/{task['task_id']}/result")
         self.assertEqual(error.exception.code,409)
 
-    def test_archived_jobs_keep_results_and_sse_without_retaining_large_payloads(self):
+    def test_old_completed_jobs_are_evicted_from_memory_without_disk_runs(self):
         service=self.server.service
         previous=service.retained_jobs;service.retained_jobs=1
         dataset=self.upload_original()
         try:
             first=self.submit_dataset(dataset,'nr')
-            original_events=self.events(first)
-            held_reference=service.get(first['task_id'])
+            self.assertEqual(self.events(first)[-1]['type'],'completed')
+            latest=None
             for _ in range(2):
-                task=self.submit_dataset(dataset,'nr')
-                self.assertEqual(self.events(task)[-1]['type'],'completed')
-            archived=service.get(first['task_id'])
-            self.assertTrue(archived['archived'])
-            self.assertIsNone(archived['result'])
-            self.assertEqual(archived['events'],[])
-            self.assertEqual(held_reference['events'],original_events)
-            self.assertEqual(self.events(first),original_events)
-            result=self.request(f"/api/runs/{first['task_id']}/result")
-            self.assertEqual(result['scenario']['bus_count'],2145)
-            trace=self.request(f"/api/runs/{first['task_id']}/trace")
-            self.assertEqual(trace['events'],original_events)
+                latest=self.submit_dataset(dataset,'nr')
+                self.assertEqual(self.events(latest)[-1]['type'],'completed')
+            with self.assertRaises(HTTPError) as err:
+                self.request(f"/api/runs/{first['task_id']}/result")
+            self.assertEqual(err.exception.code,404)
+            self.assertEqual(self.request(f"/api/runs/{latest['task_id']}/result")['scenario']['bus_count'],2145)
+            self.assertFalse((Path(self.directory.name)/'runs').exists())
         finally:
             service.retained_jobs=previous
 

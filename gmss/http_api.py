@@ -237,8 +237,6 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(500, {'error':str(error)})
 
     def stream(self, task, compact=False):
-        if task.get('archived'):
-            task = {**task, 'events': self.service.events(task), 'event_frames': None, 'compact_frames': None}
         last = self.headers.get('Last-Event-ID','0')
         index = max(0, int(last))
         self.send_response(200)
@@ -289,7 +287,7 @@ def main():
         pass
     finally:
         server.server_close()
-        server.service.executor.shutdown(wait=True)
+        server.service.close()
 
 
 if __name__ == '__main__':

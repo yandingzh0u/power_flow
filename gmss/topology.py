@@ -14,7 +14,6 @@ from .expansion import expanded_layout, split_bus_name
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYOUT_VERSION = 'v4_dispersed'
-DEFAULT_LAYOUT_CACHE_DIR = ROOT / 'runtime' / 'layout_cache'
 
 # 24 high-contrast perceptual colors calibrated for a crisp white engineering canvas (#ffffff).
 # Pure crimson (#dc2626) is reserved for overload alerts and vivid amber (#d97706)
@@ -168,41 +167,16 @@ def assign_partition_colors(parts, edges_part_pairs=None, lines=None, trafos=Non
     return hex_map, rgb
 
 
-def _cache_path(source_sha256: str, cache_dir: Path | None = None) -> Path:
-    base = Path(cache_dir) if cache_dir is not None else DEFAULT_LAYOUT_CACHE_DIR
-    safe_sha = ''.join(c for c in str(source_sha256) if c.isalnum())[:64]
-    return base / f'{safe_sha}_{LAYOUT_VERSION}.npz'
-
-
 def load_cached_layout_array(source_sha256: str | None, bus_count: int,
                              cache_dir: Path | None = None) -> np.ndarray | None:
-    if not source_sha256:
-        return None
-    path = _cache_path(source_sha256, cache_dir)
-    if not path.is_file():
-        return None
-    try:
-        with np.load(path) as data:
-            coords = data['coords']
-            if coords.shape == (bus_count, 2) and np.isfinite(coords).all():
-                return np.ascontiguousarray(coords, dtype=np.float32)
-    except Exception:
-        return None
+    """Stateless mode: never read persisted layout files from disk."""
     return None
 
 
 def save_cached_layout_array(source_sha256: str | None, coords: np.ndarray,
                              cache_dir: Path | None = None) -> None:
-    if not source_sha256 or coords is None or coords.size == 0:
-        return
-    try:
-        path = _cache_path(source_sha256, cache_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp.npz')
-        np.savez(tmp, coords=np.ascontiguousarray(coords, dtype=np.float32))
-        tmp.replace(path)
-    except Exception:
-        pass
+    """Stateless mode: never write layout cache files to disk."""
+    return None
 
 
 def coords_array_to_layout_dict(coords: np.ndarray) -> dict[str, list[float]]:
