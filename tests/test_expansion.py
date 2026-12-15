@@ -73,7 +73,7 @@ class ExpansionTests(unittest.TestCase):
                 source = Path(directory) / f'sjz_{hour}_x5_ring.dat'
                 build_expansion(original_dat(hour), source, copies=5, connection='ring')
                 reference = None
-                for algorithm in ('nr', 'damped-nr', 'bpa-style', 'partitioned-nr'):
+                for algorithm in ('nr', 'damped-nr', 'partitioned-nr'):
                     with self.subTest(hour=hour, algorithm=algorithm):
                         result = run_case(source, algorithm)
                         scene, run = result['scenario'], result['run']

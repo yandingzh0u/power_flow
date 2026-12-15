@@ -10,7 +10,6 @@ const state = {
   task: null,
   selected: null,        // {kind: 'bus'|'line'|'trafo', idx, id}
   selectedDetail: null,
-  color: 'partition',
   running: false,
   importing: false,
   source: '等待上传数据',
@@ -51,7 +50,7 @@ function partLabelById(id) {
 
 // ── Initialize Native WebGL2 100k Engine ──────────────────────────────
 const engine = new window.GridTopologyEngine($('topology'), $('topologyOverlay'), {
-  onSelect(hit, isDouble) {
+  onSelect(hit) {
     state.selected = hit;
     $('clearHighlightBtn').hidden = !(engine.selectedPartIdx >= 0 || hit);
     openDrawer('detail');
@@ -68,56 +67,42 @@ const engine = new window.GridTopologyEngine($('topology'), $('topologyOverlay')
     updateStageButtons(st);
     if (st === 1) {
       if (t >= 1 && !engine.g?.solved) {
-        const snap = selectedSnapshot();
-        stage(
-          `拓扑已就绪 · ${snap ? snap.label : ''}`,
-          `${fmt(engine.g?.n, 0)} 母线 · ${fmt(engine.g?.m, 0)} 支路 · 请点击「运行潮流校核」`
-        );
-        $('replayLabel').textContent = '① 拓扑预览完成 · 点击右上「运行潮流校核」开始求解';
+        stage('', '');
+        $('replayLabel').textContent = '拓扑已就绪 · 点击顶部「运行潮流」开始求解';
       } else {
-        $('replayLabel').textContent = '① 分层径向点亮中：主网正方形 → 边界 → 配网 → 微网五角星';
+        $('replayLabel').textContent = '① 分层拓扑点亮中';
       }
     } else if (st === 2) {
-      $('replayLabel').textContent = '② 2.2 加权分区演进：耦合权重扫描 → 选边切分 → 唯一图着色扩散';
-      stage('② 分区演化动画', '耦合权重 → 选边切分闪烁 → 相邻高对比度着色');
+      $('replayLabel').textContent = '② 识别边界与按分区着色';
     } else if (st === 3) {
       const f = trace.frames[iterIdx];
       const beatTxt = ['局部并行消元', '边界等值协调', '修正回传回代'][beat] || '';
       if ($('replaySlider') && trace.frames.length) $('replaySlider').value = Math.min(iterIdx, trace.frames.length - 1);
       $('replayLabel').textContent = f
-        ? `③ 第 ${f.iteration ?? iterIdx + 1} 轮 · 共 ${trace.frames.length} 轮 · ${beatTxt} · 残差 ${exp(f.residual_mva)} MVA`
-        : `③ 并行 Newton–Schur 三拍迭代 · ${beatTxt}`;
-      stage(`③ 第 ${f?.iteration ?? iterIdx + 1} 轮 · ${beatTxt}`, f ? `最大残差 ${exp(f.residual_mva)} MVA` : '并行消元 → 边界协调 → 回代');
+        ? `③ 第 ${f.iteration ?? iterIdx + 1} 轮 · 共 ${trace.frames.length} 轮 · ${beatTxt}`
+        : `③ 并行 Newton–Schur 迭代 · ${beatTxt}`;
     } else if (st === 4) {
       pauseReplay();
       trace.viewing = false;
       const r = state.run;
-      const ov = state.summary?.overload_count || 0;
       if ($('replaySlider') && trace.frames.length) $('replaySlider').value = trace.frames.length - 1;
-      $('replayLabel').textContent = r
-        ? `④ 稳态潮流 · ${r.iterations} 轮收敛 · 残差 ${exp(r.residual_mva)} MVA${ov ? ` · ${ov} 越限闪烁` : ''}`
-        : '④ 稳态潮流';
-      if (r && !state.running) {
-        stage(
-          r.partition_failed > 0 ? '全网收敛 · 部分分区未通过' : '本次潮流计算完成',
-          `残差 ${exp(r.residual_mva)} MVA · ${r.iterations} 轮${ov ? ` · ${ov} 个越限` : ''}`,
-          r.partition_failed > 0
-        );
+      $('replayLabel').textContent = r ? '稳态潮流 · 按分区着色 · 详细指标请查看潮流与分区分析' : '④ 稳态潮流';
+      if (!state.running) {
+        if (r && r.partition_failed > 0) stage('部分分区未收敛', '请切换潮流与分区分析查看明细', true);
+        else stage('', '');
       }
     }
   },
   onStageTick(st, t, iterIdx, beat) {
     if (st === 2) {
-      if (t < 0.32) $('replayLabel').textContent = '② 切网步骤 1 · 评估支路耦合度与候选边界节点';
-      else if (t < 0.62) $('replayLabel').textContent = `② 切网步骤 2 · 锁定边界节点并切断 ${fmt(engine.g?.cutEdges?.length || 0, 0)} 条跨区联络`;
-      else $('replayLabel').textContent = `② 切网步骤 3 · ${fmt(engine.g?.partCount || 0, 0)} 个计算域逐块独立着色`;
+      if (t < 0.32) $('replayLabel').textContent = '② 切网步骤 1 · 评估支路耦合度与候选边界';
+      else if (t < 0.62) $('replayLabel').textContent = `② 切网步骤 2 · 锁定边界并切断 ${fmt(engine.g?.cutEdges?.length || 0, 0)} 条跨区联络`;
+      else $('replayLabel').textContent = `② 切网步骤 3 · ${fmt(engine.g?.partCount || 0, 0)} 个计算域逐块着色`;
     } else if (st === 3) {
       const f = trace.frames[iterIdx];
       const beatTxt = ['① 局部消元', '② 边界协调', '③ 修正回代'][beat] || '';
       if ($('replaySlider') && trace.frames.length) $('replaySlider').value = Math.min(iterIdx, trace.frames.length - 1);
-      if (f) {
-        $('replayLabel').textContent = `③ 第 ${f.iteration ?? iterIdx + 1} 轮 · 共 ${trace.frames.length} 轮 · ${beatTxt} · 残差 ${exp(f.residual_mva)} MVA`;
-      }
+      if (f) $('replayLabel').textContent = `③ 第 ${f.iteration ?? iterIdx + 1} 轮 · 共 ${trace.frames.length} 轮 · ${beatTxt}`;
     }
   },
 });
@@ -189,7 +174,16 @@ function addLog(message, kind = 'log', event = {}) {
   if (logFrame === null) logFrame = requestAnimationFrame(flushLogs);
 }
 
+// Transient live banner on topology: only visible when loading, running, or failed!
 function stage(text, sub = '', failed = false) {
+  const banner = $('liveBanner');
+  if (!text) {
+    if (banner) banner.hidden = true;
+    state.phase = '已就绪';
+    if ($('runPhase')) $('runPhase').textContent = state.run ? '本次计算完成' : '等待运行';
+    return;
+  }
+  if (banner) banner.hidden = false;
   $('stageText').textContent = text;
   $('stageSub').textContent = sub;
   $('stageDot').className = `stage-dot${state.running ? ' running' : ''}${failed ? ' failed' : ''}`;
@@ -199,6 +193,7 @@ function stage(text, sub = '', failed = false) {
 
 function origin(text, kind = '') {
   const el = $('resultOrigin');
+  if (!el) return;
   el.textContent = text;
   el.className = `origin-tag ${kind}`;
 }
@@ -216,52 +211,51 @@ function fillMetrics(targetId, rows) {
   }
 }
 
-// ── Top Single-Line Status Strip Update ───────────────────────────────
+// ── Analysis KPI Summary & Export / Empty State Sync ──────────────────
 function renderStatusStrip() {
   const meta = state.summary?.scenario || state.previewMeta;
   const snap = selectedSnapshot();
   const r = state.run;
 
   if (meta) {
-    $('busKpi').textContent = fmt(meta.bus_count, 0);
-    $('busSub').textContent = `总负荷 ${fmt(meta.load_mw, 2)} MW`;
-    $('edgeKpi').textContent = `${fmt(meta.line_count, 0)} · ${fmt(meta.trafo_count, 0)}`;
-    const ly = meta.layers || {};
-    $('mainCount').textContent = fmt(ly.main_bus_count || 0, 0);
-    $('interfaceCount').textContent = fmt(ly.interface_trafo_count || 0, 0);
-    $('distributionCount').textContent = fmt(ly.distribution_bus_count || 0, 0);
-    $('microCount').textContent = fmt(meta.microgrids?.length ?? ly.microgrid_interface_count ?? 0, 0);
+    $('busKpi').textContent = `${fmt(meta.bus_count, 0)} 节点`;
+    $('busSub').textContent = `线 ${fmt(meta.line_count, 0)} · 变 ${fmt(meta.trafo_count, 0)} · 负荷 ${fmt(meta.load_mw, 2)} MW`;
   } else if (snap) {
-    $('busKpi').textContent = fmt(snap.bus_count, 0);
-    $('busSub').textContent = '加载拓扑中…';
-    $('edgeKpi').textContent = fmt(snap.branch_count, 0);
+    $('busKpi').textContent = `${fmt(snap.bus_count, 0)} 节点`;
+    $('busSub').textContent = `支路 ${fmt(snap.branch_count, 0)} · 加载拓扑中…`;
   } else {
     $('busKpi').textContent = '—';
     $('busSub').textContent = '等待导入 DAT';
-    $('edgeKpi').textContent = '—';
-    ['mainCount', 'interfaceCount', 'distributionCount', 'microCount'].forEach(id => $(id).textContent = '0');
   }
 
   if (state.summary && r) {
     const mt = state.summary.max_trafo_loading;
     const ml = state.summary.max_line_loading;
     const ov = state.summary.overload_count || 0;
+    $('convergeKpi').textContent = r.converged ? `${r.iterations} 轮收敛` : '未收敛';
+    $('convergeSub').textContent = `残差 ${exp(r.residual_mva)} MVA`;
+
     $('loadingKpi').textContent = mt != null ? `T ${fmt(mt, 1)}%` : ml != null ? `L ${fmt(ml, 1)}%` : '—';
-    $('loadingSub').textContent = ml != null ? `L ${fmt(ml, 1)}%` : '无额定支路';
+    $('loadingSub').textContent = ml != null ? `线路最高 L ${fmt(ml, 1)}%` : '无额定支路';
     $('jumpOverloadBtn').hidden = ov <= 0;
     $('overloadCountTxt').textContent = fmt(ov, 0);
+    $('mapOverloadBtn').hidden = ov <= 0;
+    $('mapOverloadCount').textContent = fmt(ov, 0);
 
     const q = state.summary.scenario.summary || {};
     $('partitionKpi').textContent = `${q.converged ?? 0} 域 · 共 ${q.parts ?? 0}`;
     $('partitionSub').textContent = r.algorithm === 'partitioned-nr'
-      ? `${r.workers || 1} 线程 · ${r.boundary_iterations || r.iterations} 轮`
+      ? `${r.workers || 1} 线程 · ${r.boundary_iterations || r.iterations} 轮协调`
       : `${r.iterations} 轮全网求解`;
   } else {
+    $('convergeKpi').textContent = '—';
+    $('convergeSub').textContent = meta ? '待运行求解' : '运行后展示收敛轮数与 MVA 残差';
     $('loadingKpi').textContent = '—';
     $('loadingSub').textContent = meta ? '待运行计算' : '线路与变分别统计';
     $('jumpOverloadBtn').hidden = true;
+    $('mapOverloadBtn').hidden = true;
     $('partitionKpi').textContent = '—';
-    $('partitionSub').textContent = meta ? '点击「运行」划分' : '主配微协同';
+    $('partitionSub').textContent = meta ? '点击运行划分' : '主配微协同';
   }
 
   const hasResult = !!state.run;
@@ -274,10 +268,10 @@ function renderStatusStrip() {
 
   $('mapEmpty').hidden = !!engine.g;
   if (!engine.g) {
-    $('mapEmptyTitle').textContent = state.dataset ? '请选择运行断面时刻' : '请导入 DAT 潮流算例文件';
+    $('mapEmptyTitle').textContent = state.dataset ? '请选择运行断面时刻' : '请导入 DAT 潮流算例';
     $('mapEmptyDesc').textContent = state.dataset
-      ? '在顶部选择计算时刻后，立即呈现全量 WebGL2 拓扑'
-      : '支持 2,000 至 100,000+ 节点全量同屏 WebGL2 渲染 · 导入后即刻呈现拓扑，无需等待求解';
+      ? '在顶部选择计算时刻后，立即呈现全量拓扑'
+      : '支持 2,000 至 100,000+ 节点全量同屏渲染 · 导入即显拓扑，按分区高对比着色';
   }
 }
 
@@ -350,7 +344,7 @@ function renderLocalPartitionHint(pi) {
   const g = engine.g;
   if (!g?.solved) {
     $('flyPartBtn').hidden = true;
-    root.textContent = '当前为导入预览模式。点击顶部「运行潮流校核」后，将展示该节点所属计算域的完整着色高亮与边界交换有功无功。';
+    root.textContent = '当前为导入预览模式。点击顶部「运行潮流」后，将展示该节点所属计算域的完整分区高亮与边界交换有功无功。';
     return;
   }
   if (pi == null || pi < 0 || pi >= g.partCount) {
@@ -364,12 +358,12 @@ function renderLocalPartitionHint(pi) {
   const p = document.createElement('p');
   const sw = document.createElement('i');
   sw.className = 'part-swatch';
-  sw.style.background = g.partColors[pi] || '#38bdf8';
+  sw.style.background = g.partColors[pi] || '#0052a5';
   p.append(sw, `${g.partNames[pi]} · ${g.partTypes[pi] === 'microgrid' ? '微网计算域' : '配网计算域'} · ${fmt(g.partBusCounts[pi], 0)} 节点`);
   root.append(p);
 
   const ties = engine.partTieEdges[pi] || [];
-  traceText(root, 'div', `已高亮整区全部节点与支路及 ${ties.length} 条金色跨区联络线 · 正在加载精确迭代明细…`, 'trace-note');
+  traceText(root, 'div', `已高亮整区全部节点与支路及 ${ties.length} 条跨区联络线 · 正在加载明细…`, 'trace-note');
 }
 
 async function fetchElementDetail(hit) {
@@ -444,7 +438,7 @@ function renderFullElementDetail(data) {
   const head = document.createElement('p');
   const sw = document.createElement('i');
   sw.className = 'part-swatch';
-  sw.style.background = pd.color || '#38bdf8';
+  sw.style.background = pd.color || '#0052a5';
   const nbList = [...(pd.neighbors || []), ...(pd.has_main_interface ? ['主网'] : [])].join('、') || '无';
   head.append(sw, `${pd.display_name} · ${pd.subsystem_type === 'microgrid' ? '微网域' : '配网域'} · ${fmt(pd.bus_count, 0)} 节点`);
   root.append(head);
@@ -471,7 +465,7 @@ function renderFullElementDetail(data) {
       traceText(tr, 'td', `${t.from_name}→${t.to_name} · ${t.neighbor}`);
       traceText(tr, 'td', `${fmt(t.p, 2)} · ${fmt(t.q, 2)}`);
       const lc = traceText(tr, 'td', t.loading == null ? '—' : `${fmt(t.loading, 1)}%`);
-      if (t.loading > 100) lc.style.color = '#ff7080';
+      if (t.loading > 100) lc.style.color = '#dc2626';
       tr.onclick = () => locateElement(t.kind, t.id, true);
     }
     traceText(root, 'div', `P: MW, Q: Mvar · 显示 ${pd.ties.length} 条跨区联络，点击即可定位。`, 'trace-note');
@@ -538,7 +532,7 @@ async function loadSnapshotPreview(datasetId, snapshotId) {
   if (previewAbort) previewAbort.abort();
   previewAbort = new AbortController();
   const snap = selectedSnapshot();
-  stage(`正在加载 ${snap?.label || ''} 全网拓扑…`, `${fmt(snap?.bus_count, 0)} 母线 · 生成分散布局与 WebGL 缓冲`);
+  stage(`正在加载 ${snap?.label || ''} 拓扑…`, `${fmt(snap?.bus_count, 0)} 节点`);
   const t0 = performance.now();
   try {
     const res = await fetch(
@@ -562,7 +556,7 @@ async function loadSnapshotPreview(datasetId, snapshotId) {
     renderSelectionEmpty();
     addLog(
       `拓扑预览已加载：${fmt(header.bus_count, 0)} 母线、${fmt(header.line_count, 0)} 线路、${fmt(header.trafo_count, 0)} 变压器`
-      + ` · 后端布局 ${fmt(header.layout_ms, 1)} ms${header.layout_cache_hit ? ' · 命中缓存' : ''} · 端到端 ${fmt(dt, 0)} ms。请手动点击「运行潮流校核」。`,
+      + ` · 后端布局 ${fmt(header.layout_ms, 1)} ms${header.layout_cache_hit ? ' · 命中缓存' : ''} · 端到端 ${fmt(dt, 0)} ms。请点击「运行潮流」。`,
       'completed'
     );
     origin(`${state.dataset.label} · ${snap?.label || ''} · 拓扑已加载`);
@@ -657,7 +651,7 @@ function changeSnapshot(id) {
     addLog(`选中断面：${state.dataset.label} · ${snap.label} · ${snap.filename}`);
     loadSnapshotPreview(state.dataset.id, snap.id);
   } else {
-    stage('数据集已导入', '请在顶部选择一个计算时刻，立即加载全网拓扑');
+    stage('', '');
     origin(`${state.dataset.label} · 待选时刻`);
   }
 }
@@ -737,11 +731,10 @@ async function importFiles(event) {
       ? await uploadDataset(files[0], `/api/datasets/import-archive?name=${encodeURIComponent(files[0].name)}`, true)
       : await uploadDataset(JSON.stringify({ files: payload }));
     state.dataset = res.dataset;
-    // Auto-select first snapshot if single DAT so topology displays immediately!
-    const autoId = state.dataset.snapshots.length === 1 ? state.dataset.snapshots[0].id : state.dataset.snapshots[0].id;
+    const autoId = state.dataset.snapshots[0].id;
     changeSnapshot(autoId);
     setUploadStatus('completed', '导入完成', `${state.dataset.label} · ${state.dataset.snapshots.length} 个断面`, 100);
-    setTimeout(() => { if ($('uploadStatus').dataset.phase === 'completed') $('uploadStatus').hidden = true; }, 2600);
+    setTimeout(() => { if ($('uploadStatus').dataset.phase === 'completed') $('uploadStatus').hidden = true; }, 2200);
   } catch (err) {
     setUploadStatus('failed', '导入失败', err.message, 0);
     addLog(`导入失败：${err.message}`, 'failed');
@@ -752,7 +745,7 @@ async function importFiles(event) {
   }
 }
 
-// ── Solve Execution (Manual Click「运行潮流校核」) ────────────────────
+// ── Solve Execution ───────────────────────────────────────────────────
 function disableControls(locked) {
   const ready = !!selectedSnapshot();
   $('runBtn').disabled = locked || !ready;
@@ -764,7 +757,7 @@ function disableControls(locked) {
 
 function lockControls(locked) {
   disableControls(locked);
-  $('runText').textContent = locked ? '正在求解…' : '运行潮流校核';
+  $('runText').textContent = locked ? '求解中…' : '运行潮流';
   $('runIcon').textContent = locked ? '◌' : '▶';
   $('runIcon').className = locked ? 'spinner' : '';
 }
@@ -824,7 +817,7 @@ function failRun(message) {
   finishRun();
   addLog(message, 'failed');
   origin('本次计算失败', 'failed');
-  stage('本次计算失败', message, true);
+  stage('计算失败', message, true);
   $('timeSub').textContent = '计算失败';
 }
 
@@ -843,20 +836,20 @@ async function run() {
   $('timingDialog').close();
   $('uploadStatus').hidden = true;
   $('jumpOverloadBtn').hidden = true;
+  $('mapOverloadBtn').hidden = true;
   $('timeSub').textContent = '求解中…';
   lockControls(true);
   activateTab('topology');
-  stage('正在提交计算任务', `${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent}`);
+  stage('正在分区与求解…', `${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent}`);
   origin('现场求解中');
   addLog(`提交任务：${state.dataset.label} · ${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent}`);
   timer = setInterval(updateElapsed, 70);
 
-  // Immediately launch LIVE GPU coupling-weight radar scan while backend reads & partitions!
   if (engine.g) {
     $('clearHighlightBtn').hidden = true;
     engine.startLivePartitionScan();
     updateStageButtons(2);
-    $('replayLabel').textContent = '② 分区中 · 识别弱耦合支路与边界节点…';
+    $('replayLabel').textContent = '② 识别弱耦合支路与边界节点…';
   } else {
     loadSnapshotPreview(state.dataset.id, snap.id).then(() => {
       if (state.running && engine.g) engine.startLivePartitionScan();
@@ -874,7 +867,6 @@ async function run() {
       }),
     });
     state.task = task.task_id;
-    // Use compact=1 SSE so 100k networks stream instantaneously without a 25 MB inline JSON stall!
     stream = new EventSource(`/api/runs/${task.task_id}/events?compact=1`);
     stream.onmessage = async message => {
       if (!state.running || state.task !== task.task_id) return;
@@ -884,8 +876,8 @@ async function run() {
         if (e.type === 'network') {
           engine.setLivePartitionCut(e.partition_count || 0);
           updateStageButtons(2);
-          $('replayLabel').textContent = `② 实时切网完成 · ${fmt(e.partition_count, 0)} 个计算域 · 启动并行求解`;
-          stage('分区与结构准备完成', `${fmt(e.partition_count, 0)} 个计算域 · 启动并行迭代`);
+          $('replayLabel').textContent = `② 切网完成 · ${fmt(e.partition_count, 0)} 个计算域`;
+          stage('切网完成', `${fmt(e.partition_count, 0)} 个计算域 · 启动求解`);
         }
         if (e.type === 'phase') {
           const ph = phaseNames[e.stage] || e.stage;
@@ -893,7 +885,7 @@ async function run() {
           engine.setLiveSolvePhase(e.iteration, beatIdx, `第 ${e.iteration} 轮 · ${ph}`);
           updateStageButtons(3);
           $('replayLabel').textContent = `③ 实时求解 · 第 ${e.iteration} 轮 · ${ph}`;
-          stage(`第 ${e.iteration} 轮 · ${ph}`, `${e.partition_count} 分区 · ${e.workers} 线程`);
+          stage(`第 ${e.iteration} 轮 · ${ph}`, `${e.partition_count} 域 · ${e.workers} 线程`);
         }
         if (e.type === 'iteration') {
           receiveCompactIteration(e);
@@ -904,15 +896,12 @@ async function run() {
           }
           engine.pushLiveIteration(e.iteration, e.residual_mva);
           if (coupled) $('partitionKpi').textContent = `${e.converged_parts ?? 0} 域 · 共 ${e.partition_count ?? 0}`;
-          stage(
-            `${coupled ? '并行边界协调' : '全网求解'} · 第 ${e.iteration} 轮`,
-            `最大残差 ${exp(e.residual_mva)} MVA`
-          );
+          stage(`${coupled ? '并行协调' : '全网求解'} · 第 ${e.iteration} 轮`, `残差 ${exp(e.residual_mva)} MVA`);
         }
         if (e.type === 'completed') {
           stream.close();
           stream = null;
-          stage('正在装载二进制潮流结果…', '同步分区染色、能量流与越限闪烁标');
+          stage('正在装载潮流结果…', '同步分区着色与越限标注');
           const timeoutMs = (snap.bus_count > 20000) ? 60000 : 20000;
           const [binRes, summary] = await Promise.all([
             fetch(`/api/runs/${task.task_id}/binary`, { cache: 'no-store' }).then(r => {
@@ -923,7 +912,6 @@ async function run() {
           ]);
           if (state.task !== task.task_id) return;
 
-          // If user hit Run before preview finished, fetch preview synchronously first
           if (!engine.g) {
             const pBuf = await fetch(
               `/api/datasets/${encodeURIComponent(state.dataset.id)}/snapshots/${encodeURIComponent(snap.id)}/preview.bin`,
@@ -940,19 +928,15 @@ async function run() {
 
           const timing = timingBreakdown();
           $('timingBtn').disabled = !timing;
-          $('timeSub').textContent = `求解 ${fmt(state.run.solver_ms, 1)} ms`;
+          $('timeSub').textContent = `纯数值求解 ${fmt(state.run.solver_ms, 1)} ms`;
           renderStatusStrip();
           origin(`${summary.scenario.label} · 已收敛`, state.run.partition_failed > 0 ? 'failed' : 'live');
 
-          // KPIs & Export JSON are ALREADY live immediately!
-          // Play one brisk partition-color bloom (~0.8–1.1 s) into Stage ④ steady state (zero 6s stall!).
+          // Hide transient top banner once solved; KPIs live cleanly in Analysis tab!
+          if (state.run.partition_failed > 0) stage('部分分区未收敛', '请切换潮流与分区分析查看明细', true);
+          else stage('', '');
+
           engine.applyResult(binRes, 'bloom');
-          const ovCnt = summary.overload_count || 0;
-          stage(
-            state.run.partition_failed > 0 ? '全网收敛 · 部分分区未通过' : '本次潮流计算完成',
-            `残差 ${exp(state.run.residual_mva)} MVA · ${state.run.iterations} 轮${ovCnt ? ` · ${ovCnt} 个越限` : ''}`,
-            state.run.partition_failed > 0
-          );
           if (state.selected) {
             renderSelectionImmediate(state.selected);
             fetchElementDetail(state.selected);
@@ -972,7 +956,7 @@ async function run() {
   }
 }
 
-// ── Analysis Tab (Server-Paginated, Fast even for 100k!) ──────────────
+// ── Analysis Tab (Server-Paginated, Clean Light Charts & Tables) ──────
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function svgNode(tag, attrs = {}, text = '') {
   const n = document.createElementNS(SVG_NS, tag);
@@ -1116,7 +1100,7 @@ function renderPartitionTable() {
     const c0 = tr.insertCell();
     const sw = document.createElement('i');
     sw.className = 'part-swatch';
-    sw.style.background = p.color || '#38bdf8';
+    sw.style.background = p.color || '#0052a5';
     c0.append(sw, p.display_name);
     for (const v of [
       fmt(p.bus_count, 0),
@@ -1166,11 +1150,10 @@ function renderAnalysis() {
     ['输入 SHA-256 · 原字节未变', r.source_sha256, true],
   ] : [
     ['当前状态', state.source, true],
-    ['操作提示', selectedSnapshot() ? '点击顶部「运行潮流校核」生成完整潮流与分区分析结果' : '请先导入 DAT 文件', true],
+    ['操作提示', selectedSnapshot() ? '点击顶部「运行潮流」生成完整潮流与分区分析结果' : '请先导入 DAT 文件', true],
   ]);
 
-  // Loading distribution bars
-  const bins = [['≤50%', '#00b89c'], ['50–80%', '#38bdf8'], ['80–100%', '#f5b731'], ['>100% 越限', '#ff4d5e']];
+  const bins = [['≤50%', '#00897b'], ['50–80%', '#0052a5'], ['80–100%', '#d97706'], ['>100% 越限', '#dc2626']];
   const counts = state.summary?.loading_bins || [0, 0, 0, 0];
   const maxC = Math.max(1, ...counts);
   const dist = $('loadingDistribution');
@@ -1185,7 +1168,6 @@ function renderAnalysis() {
     traceText(row, 'b', fmt(counts[i], 0));
   });
 
-  // Model summary & voltage levels (works even in pre-solve preview mode!)
   const strip = $('f1SummaryStrip');
   strip.replaceChildren();
   const vls = s?.voltage_levels || [];
@@ -1236,7 +1218,6 @@ function renderAnalysis() {
     for (const p of s.transformer_voltage_pairs) traceText(pairsEl, 'span', `${String(p.pair).replace(/\s*\/\s*/g, ' 至 ')} · ${fmt(p.count, 0)} 台`, 'pair-chip');
   }
 
-  // Microgrids table
   const mgBody = $('microgridTable');
   mgBody.replaceChildren();
   const mgs = s?.microgrids || [];
@@ -1258,7 +1239,6 @@ function renderAnalysis() {
     }
   }
 
-  // Partition method
   const pm = $('partitionMethod');
   pm.replaceChildren();
   const partInfo = r?.partitioning || s?.partitioning;
@@ -1267,7 +1247,7 @@ function renderAnalysis() {
     const wrap = traceText(pm, 'div', '');
     for (const c of partInfo.candidates || []) {
       const sp = traceText(wrap, 'span', `粒度 ${c.target_size}：${c.partition_count} 区 · ${c.interface_unknowns} 边界量${c.target_size === partInfo.target_size ? ' ✓' : ''}`, 'candidate');
-      if (c.target_size === partInfo.target_size) { sp.style.borderColor = '#00d8b6'; sp.style.color = '#8fffe9'; }
+      if (c.target_size === partInfo.target_size) { sp.style.borderColor = '#0052a5'; sp.style.color = '#003a78'; sp.style.background = '#e8f1fc'; }
     }
   } else {
     pm.textContent = '运行潮流后显示加权分区依据与候选粒度评估。';
@@ -1286,7 +1266,7 @@ function renderAnalysis() {
       tb.replaceChildren();
       const td = tb.insertRow().insertCell();
       td.colSpan = cols;
-      td.textContent = '运行潮流校核后加载明细清单。';
+      td.textContent = '运行潮流后加载明细清单。';
     }
     ['element', 'boundaryNode', 'boundaryTie'].forEach(k => updatePager(k, 0, 0, 80));
   }
@@ -1318,6 +1298,16 @@ function downloadText(name, text, type = 'application/json;charset=utf-8') {
   setTimeout(() => URL.revokeObjectURL(url), 500);
 }
 
+function jumpNextOverload() {
+  const g = engine.g;
+  if (!g || !g.overloadEdges.length) return;
+  const idx = g.overloadEdges[state.overloadCursor % g.overloadEdges.length];
+  state.overloadCursor = (state.overloadCursor + 1) % g.overloadEdges.length;
+  const kind = g.edgeKind[idx] ? 'trafo' : 'line';
+  const id = g.edgeId[idx];
+  locateElement(kind, id, true);
+}
+
 // ── Wire DOM Events ───────────────────────────────────────────────────
 $('uploadBtn').onclick = () => $('datInput').click();
 $('emptyUploadBtn').onclick = () => $('datInput').click();
@@ -1339,16 +1329,6 @@ document.querySelectorAll('.dtab').forEach(b => {
 
 document.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => activateTab(b.dataset.tab); });
 
-$('colorSelect').onchange = e => { state.color = e.target.value; engine.setColorMode(e.target.value); };
-document.querySelectorAll('[data-layer]').forEach(b => {
-  b.onclick = () => {
-    const l = b.dataset.layer;
-    const next = !b.classList.contains('active');
-    b.classList.toggle('active', next);
-    engine.setLayer(l, next);
-  };
-});
-
 $('clearHighlightBtn').onclick = () => {
   engine.clearHighlight();
   state.selected = null;
@@ -1357,15 +1337,8 @@ $('clearHighlightBtn').onclick = () => {
   renderSelectionEmpty();
 };
 
-$('jumpOverloadBtn').onclick = () => {
-  const g = engine.g;
-  if (!g || !g.overloadEdges.length) return;
-  const idx = g.overloadEdges[state.overloadCursor % g.overloadEdges.length];
-  state.overloadCursor = (state.overloadCursor + 1) % g.overloadEdges.length;
-  const kind = g.edgeKind[idx] ? 'trafo' : 'line';
-  const id = g.edgeId[idx];
-  locateElement(kind, id, true);
-};
+$('jumpOverloadBtn').onclick = jumpNextOverload;
+$('mapOverloadBtn').onclick = jumpNextOverload;
 
 $('search').onkeydown = e => {
   if (e.key !== 'Enter') return;
@@ -1416,7 +1389,6 @@ $('downloadLog').onclick = () => {
   }
 };
 
-// Debounced search for server-paginated analysis tables
 function debounce(fn, ms = 180) {
   let h = null;
   return (...args) => { clearTimeout(h); h = setTimeout(() => fn(...args), ms); };
@@ -1435,7 +1407,6 @@ $('boundaryTieNext').onclick = () => { state.boundaryTiePage++; fetchAnalysisTab
 $('partitionPrev').onclick = () => { state.partitionPage = Math.max(0, state.partitionPage - 1); renderPartitionTable(); };
 $('partitionNext').onclick = () => { state.partitionPage++; renderPartitionTable(); };
 
-// Keyboard shortcuts: ESC clears partition highlight, F fits network
 window.addEventListener('keydown', ev => {
   if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT' || ev.target.tagName === 'TEXTAREA') return;
   if (ev.key === 'Escape') {
@@ -1460,8 +1431,8 @@ renderDataset();
 renderStatusStrip();
 disableControls(false);
 window.SJZ_BOOT?.ready();
-addLog('平台已就绪：WebGL2 全量同屏引擎已加载 · 主网 ■ · 配网 ● · 微网 ★ · 边界 ◆ · 越限 ▲ 闪烁。');
-addLog('建模基准：T 卡按 100 MVA 假设，L 卡按文件系统基准；导入 DAT 后即刻预览全网拓扑，点击「运行潮流校核」执行计算。');
+addLog('平台已就绪 · 按分区高对比着色 · 主网 ■ · 配网 ● · 微网 ★ · 边界 ◆ · 越限 ▲。');
+addLog('建模基准：T 卡按 100 MVA 假设，L 卡按文件系统基准；导入 DAT 后即刻预览拓扑，点击「运行潮流」执行计算。');
 
 api('/health')
   .then(() => {

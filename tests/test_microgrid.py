@@ -17,12 +17,12 @@ from gmss.raw_solver import solve
 
 
 class MicrogridTests(unittest.TestCase):
-    def test_two_snapshots_four_algorithms_same_dat_ac_model(self):
+    def test_two_snapshots_three_algorithms_same_dat_ac_model(self):
         for hour, count in (('13', 2145), ('20', 2146)):
             source = ROOT / f'datasets/shijiazhuang/{hour}点sim2合并anony.dat'
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
             reference = None
-            for algorithm in ('nr', 'damped-nr', 'bpa-style', 'partitioned-nr'):
+            for algorithm in ('nr', 'damped-nr', 'partitioned-nr'):
                 with self.subTest(hour=hour, algorithm=algorithm):
                     events = []
                     result = run_case(source, algorithm, emit=lambda k, e: events.append((k, e)), builtin=True)

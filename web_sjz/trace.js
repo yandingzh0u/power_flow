@@ -43,7 +43,7 @@ function resetTrace() {
     const el = $(id);
     if (el) el.disabled = true;
   });
-  if ($('replayLabel')) $('replayLabel').textContent = '导入 DAT 后可预览拓扑，运行后可逐轮重播';
+  if ($('replayLabel')) $('replayLabel').textContent = '导入 DAT 后可预览，运行后可按需重播分区与迭代过程';
   if ($('replayCount')) $('replayCount').textContent = '待运行';
 }
 
@@ -67,7 +67,7 @@ function receiveCompactIteration(ev) {
   if (slider) { slider.max = Math.max(0, trace.frames.length - 1); slider.value = trace.index; }
   if ($('replayCount')) $('replayCount').textContent = `${trace.frames.length} 轮记录中`;
   if ($('replayLabel')) {
-    $('replayLabel').textContent = `第 ${frame.iteration} 轮 · 残差 ${exp(frame.residual_mva)} MVA`;
+    $('replayLabel').textContent = `求解中 · 第 ${frame.iteration} 轮`;
   }
   if ($('workerStatus')) {
     $('workerStatus').textContent = ev.workers
@@ -123,20 +123,8 @@ function restoreFinal() {
   if (engine?.g?.solved) {
     engine.setStage(4, 1.0, false);
     updateStageButtons(4);
-    const r = state.run;
-    if ($('replayLabel')) {
-      $('replayLabel').textContent = r
-        ? `④ 稳态潮流 · ${r.iterations} 轮收敛 · 残差 ${exp(r.residual_mva)} MVA`
-        : '④ 稳态潮流 · 最终结果';
-    }
-    if (r) {
-      const ov = state.summary?.overload_count || 0;
-      stage(
-        r.partition_failed > 0 ? '全网收敛 · 部分分区未通过' : '本次潮流计算完成',
-        `残差 ${exp(r.residual_mva)} MVA · ${r.iterations} 轮${ov ? ` · ${ov} 越限闪烁` : ''}`,
-        r.partition_failed > 0
-      );
-    }
+    if ($('replayLabel')) $('replayLabel').textContent = '稳态潮流 · 按分区着色 · 详细指标请查看潮流与分区分析';
+    stage('', '');
   }
 }
 
@@ -151,9 +139,9 @@ function showReplayFrame(index, beat = 2) {
   const f = trace.current;
   const ph = phaseNames[beatStageKeys[beat]] || '边界协调';
   if ($('replayLabel')) {
-    $('replayLabel').textContent = `③ 第 ${f.iteration ?? trace.index + 1} 轮 · 共 ${trace.frames.length} 轮 · ${ph} · 残差 ${exp(f.residual_mva)} MVA`;
+    $('replayLabel').textContent = `③ 第 ${f.iteration ?? trace.index + 1} 轮 · 共 ${trace.frames.length} 轮 · ${ph}`;
   }
-  stage(`迭代回放 · 第 ${f.iteration ?? trace.index + 1} 轮`, `${ph} · 残差 ${exp(f.residual_mva)} MVA`);
+  stage('', '');
 }
 
 function playReplay() {
@@ -186,11 +174,11 @@ function triggerStage(stageNum) {
   if (s === 1) {
     engine.playStageSequence([{ stage: 1, durationMs: 900 }]);
     updateStageButtons(1);
-    stage('① 拓扑分层点亮', '主网正方形 → 边界变菱形 → 配网馈线 → 微网五角星');
+    if ($('replayLabel')) $('replayLabel').textContent = '① 拓扑分层点亮';
   } else if (s === 2 && engine.g.solved) {
     engine.playStageSequence([{ stage: 2, durationMs: 3200 }, { stage: 4, durationMs: 0 }]);
     updateStageButtons(2);
-    stage('② 加权选边切分与分区染色', '耦合权重扫描 → 割边金红闪烁 → 计算域逐区着色');
+    if ($('replayLabel')) $('replayLabel').textContent = '② 加权选边切分与分区染色';
   } else if (s === 3 && engine.g.solved) {
     playReplay();
   } else if (s === 4 && engine.g.solved) {

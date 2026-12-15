@@ -121,106 +121,99 @@
       alpha *= u_lodAlpha;
     }
 
-    // Stage 1: radial import reveal (avoid GLSL pow(negative, 2.0) = NaN!)
+    // Stage 1: radial import reveal (crisp deep teal wave on white canvas)
     if (u_stage == 1) {
       float reveal = u_stageT * 1.18;
       float d = a_meta.w;
       float band = smoothstep(d - 0.02, d + 0.06, reveal);
       float dv1 = (reveal - d) * 14.0;
       float front = exp(-(dv1 * dv1));
-      col = mix(col, vec3(0.22, 0.85, 0.98), front * 0.75);
-      alpha *= band * (1.0 + front * 1.4);
+      col = mix(col, vec3(0.0, 0.32, 0.65), front * 0.72);
+      alpha *= band * (1.0 + front * 0.6);
     }
-    // Stage 2: partitioning (weak-coupling grading -> boundary lock & cut -> island coloring, NO radar!)
+    // Stage 2: partitioning on white canvas (weak-coupling grading -> boundary lock & cut -> island coloring)
     else if (u_stage == 2) {
       float st2 = clamp(u_stageT, 0.0, 1.0);
       if (st2 < 0.32) {
-        // Phase 1: grade edges by electrical coupling weight; weak edges blink amber as cut candidates
         float w = clamp(a_meta.x, 0.001, 1.0);
         bool isCand = isCut || isCross || isMainDist || isDistMg || (w < 0.34);
         float blink = 0.5 + 0.5 * sin(u_time * 9.0 + a_meta.w * 18.0);
         if (isMainDist || isDistMg || isCut || isCross) {
-          col = mix(vec3(0.92, 0.68, 0.18), vec3(1.0, 0.86, 0.38), blink);
-          alpha = 0.72 + 0.25 * blink;
+          col = mix(vec3(0.85, 0.46, 0.03), vec3(0.96, 0.62, 0.05), blink);
+          alpha = 0.78 + 0.20 * blink;
         } else if (isCand) {
-          col = mix(vec3(0.32, 0.34, 0.42), vec3(0.95, 0.58, 0.20), 0.55 * blink);
-          alpha = (0.28 + 0.32 * blink) * max(u_lodAlpha, 0.42);
+          col = mix(vec3(0.62, 0.67, 0.74), vec3(0.90, 0.42, 0.06), 0.62 * blink);
+          alpha = (0.34 + 0.36 * blink) * max(u_lodAlpha, 0.45);
         } else {
-          // Strong coupling backbone stays cool silver-slate
-          col = mix(vec3(0.18, 0.29, 0.44), vec3(0.56, 0.78, 0.94), pow(w, 0.65));
-          alpha = (0.22 + 0.48 * w) * (isMainEdge ? 1.15 : max(u_lodAlpha, 0.38));
+          col = mix(vec3(0.66, 0.72, 0.78), vec3(0.22, 0.33, 0.48), pow(w, 0.65));
+          alpha = (0.30 + 0.45 * w) * (isMainEdge ? 1.15 : max(u_lodAlpha, 0.42));
         }
       } else if (st2 < 0.62) {
-        // Phase 2: lock boundary nodes & sever cross-partition cut edges (interior muted dark slate)
         float t = (st2 - 0.32) / 0.30;
         if (isCut || isCross || isMainDist || isDistMg) {
           float pulse = 0.5 + 0.5 * sin(t * 28.0);
           col = isCut
-            ? mix(vec3(1.0, 0.26, 0.36), vec3(1.0, 0.76, 0.22), 0.35 * pulse)
-            : mix(vec3(0.98, 0.74, 0.16), vec3(1.0, 0.92, 0.52), 0.45 * pulse);
+            ? mix(vec3(0.86, 0.14, 0.15), vec3(0.95, 0.38, 0.12), 0.35 * pulse)
+            : mix(vec3(0.85, 0.47, 0.02), vec3(0.96, 0.64, 0.08), 0.45 * pulse);
           alpha = 1.0;
         } else {
-          col = vec3(0.11, 0.18, 0.29);
-          alpha *= 0.16;
+          col = vec3(0.60, 0.67, 0.76);
+          alpha = max(alpha * 0.40, 0.34);
         }
       } else {
-        // Phase 3: crisp block-by-block partition island coloring (boundaries stay locked gold)
         float t = (st2 - 0.62) / 0.38;
         float pid = max(a_parts.x, a_parts.y);
         float pSlot = (pid >= 0.0 && u_partCount > 1.0) ? fract(pid * 0.6180339) * 0.74 : 0.0;
         float lit = smoothstep(pSlot, pSlot + 0.16, t);
         if (isCut || isCross || isMainDist || isDistMg) {
-          col = isCut ? vec3(1.0, 0.42, 0.36) : vec3(0.98, 0.76, 0.20);
-          alpha = 0.94;
+          col = isCut ? vec3(0.86, 0.16, 0.18) : vec3(0.85, 0.47, 0.02);
+          alpha = 0.92;
         } else if (isMainEdge) {
-          col = vec3(0.28, 0.78, 1.0);
-          alpha = 0.85;
+          col = vec3(0.0, 0.32, 0.65);
+          alpha = 0.88;
         } else {
-          col = mix(vec3(0.12, 0.20, 0.32), a_color.rgb, lit);
-          alpha = mix(alpha * 0.16, min(1.0, alpha * 1.25), lit);
+          col = mix(vec3(0.60, 0.67, 0.76), a_color.rgb, lit);
+          alpha = mix(max(alpha * 0.38, 0.32), min(1.0, alpha * 1.15), lit);
         }
       }
     }
-    // Stage 3: Newton-Schur 3-beat alternating spotlight (outer green <-> core gold <-> outer blue!)
+    // Stage 3: Newton-Schur 3-beat alternating spotlight on white canvas
     else if (u_stage == 3) {
       float bt = clamp(u_beatT, 0.0, 1.0);
       float pulse = 0.55 + 0.45 * sin(bt * 3.1415926);
       if (u_beat == 0) {
-        // Beat 1: ALL outer distribution/MG domains blaze EMERALD GREEN while Main Grid dims!
         if (isMainEdge) {
-          col = vec3(0.14, 0.24, 0.38);
-          alpha = 0.14;
+          col = vec3(0.60, 0.67, 0.76);
+          alpha = 0.38;
         } else if (isCross || isMainDist || isDistMg) {
-          col = vec3(0.45, 0.78, 0.68);
-          alpha = 0.45;
+          col = vec3(0.32, 0.64, 0.54);
+          alpha = 0.52;
         } else {
           float dv4 = (bt - wWave) * 3.2;
           float f = exp(-(dv4 * dv4));
-          col = mix(vec3(0.0, 0.72, 0.58), vec3(0.25, 1.0, 0.86), 0.35 * pulse + 0.55 * f);
-          alpha = clamp(max(alpha, 0.35) * (0.95 + 0.45 * pulse), 0.0, 0.96);
+          col = mix(vec3(0.02, 0.54, 0.38), vec3(0.05, 0.70, 0.50), 0.35 * pulse + 0.55 * f);
+          alpha = clamp(max(alpha, 0.45) * (0.95 + 0.30 * pulse), 0.0, 0.95);
         }
       } else if (u_beat == 1) {
-        // Beat 2: INVERT! Outer domains go DARK; Main Grid & ALL boundary ties blaze VIVID GOLD!
         if (isMainEdge || isCross || isMainDist || isDistMg || isCut) {
-          col = mix(vec3(0.98, 0.72, 0.12), vec3(1.0, 0.94, 0.56), 0.55 * pulse);
+          col = mix(vec3(0.85, 0.47, 0.02), vec3(0.95, 0.62, 0.06), 0.45 * pulse);
           alpha = 1.0;
         } else {
-          col = vec3(0.08, 0.14, 0.24);
-          alpha *= 0.12;
+          col = vec3(0.62, 0.69, 0.78);
+          alpha = max(alpha * 0.36, 0.30);
         }
       } else {
-        // Beat 3: Outer domains refresh bright ICE BLUE (back-substitution); core subtle blue
         if (isMainEdge) {
-          col = vec3(0.22, 0.55, 0.85);
-          alpha = 0.48;
+          col = vec3(0.28, 0.52, 0.84);
+          alpha = 0.55;
         } else if (isCross || isMainDist || isDistMg) {
-          col = vec3(0.65, 0.88, 1.0);
-          alpha = 0.78;
+          col = vec3(0.04, 0.46, 0.74);
+          alpha = 0.82;
         } else {
           float dv5 = ((1.0 - bt) - wWave) * 3.2;
           float f = exp(-(dv5 * dv5));
-          col = mix(a_color.rgb, vec3(0.24, 0.82, 1.0), 0.52 * (1.0 - bt * 0.45) + 0.45 * f);
-          alpha = clamp(max(alpha, 0.35) * (0.9 + 0.4 * pulse), 0.0, 0.96);
+          col = mix(a_color.rgb, vec3(0.02, 0.50, 0.78), 0.55 * (1.0 - bt * 0.45) + 0.40 * f);
+          alpha = clamp(max(alpha, 0.45) * (0.92 + 0.30 * pulse), 0.0, 0.95);
         }
       }
     }
@@ -228,25 +221,23 @@
     // Overload crimson pulse (stage 4 or post-solve)
     if (isOverload && u_stage == 4) {
       float blink = 0.5 + 0.5 * sin(u_time * 6.5);
-      col = mix(vec3(0.95, 0.22, 0.30), vec3(1.0, 0.62, 0.66), blink * 0.6);
-      alpha = 0.92;
+      col = mix(vec3(0.86, 0.14, 0.15), vec3(0.96, 0.30, 0.30), blink * 0.55);
+      alpha = 0.95;
     }
 
-    // Partition highlight / background dimming
+    // Partition highlight: softly mute other partitions while keeping the full grid clearly visible!
     if (u_selectedPart >= -0.5) {
       bool inA = abs(a_parts.x - u_selectedPart) < 0.25;
       bool inB = abs(a_parts.y - u_selectedPart) < 0.25;
       if (inA && inB) {
-        float glow = 0.85 + 0.15 * sin(u_time * 4.0);
-        col = mix(a_color.rgb, vec3(0.92, 0.99, 1.0), 0.22 * glow);
-        alpha = 0.95;
+        col = a_color.rgb;
+        alpha = 0.98;
       } else if (inA || inB) {
-        col = vec3(0.98, 0.75, 0.22);
+        col = vec3(0.85, 0.47, 0.02);
         alpha = 1.0;
       } else {
-        float lum = dot(col, vec3(0.3, 0.59, 0.11));
-        col = mix(vec3(lum * 0.45, lum * 0.58, lum * 0.78), col, 0.18);
-        alpha = min(alpha, 0.11) * 0.65;
+        col = mix(vec3(0.45, 0.53, 0.63), col, 0.42);
+        alpha = isMainEdge ? 0.55 : clamp(max(alpha * 0.48, 0.36), 0.34, 0.50);
       }
     }
 
@@ -304,12 +295,11 @@
   out vec4 outColor;
   void main() {
     float ad = abs(v_uv.y);
-    float core = 1.0 - smoothstep(0.28, 0.56, ad);
-    float halo = exp(-ad * ad * 4.5) * 0.45;
+    float core = 1.0 - smoothstep(0.34, 0.64, ad);
+    float halo = exp(-ad * ad * 5.0) * 0.32;
     float a = clamp(core + halo, 0.0, 1.0) * v_color.a;
     if (a < 0.01) discard;
-    vec3 col = mix(v_color.rgb, vec3(1.0), core * 0.25);
-    outColor = vec4(col, a);
+    outColor = vec4(v_color.rgb, a);
   }`;
 
   // Instanced SDF vector nodes: 0=Circle (Dist), 1=Square (Main), 2=5-Star (MG), 3=Diamond (Boundary/PCC)
@@ -400,132 +390,124 @@
     float alpha = (layer == 0 || layer == 2 || isPcc) ? 0.98 : (isLv ? 0.80 : 0.90);
     float hi = 0.0;
 
-    // Stage 1: radial import ripple (safe dv*dv, zero GLSL pow(neg, 2.0) NaN!)
+    // Stage 1: radial import ripple on white canvas
     if (u_stage == 1) {
       float reveal = clamp(u_stageT, 0.0, 1.0) * 1.18;
       float d = a_timing.x;
       float band = smoothstep(d - 0.02, d + 0.05, reveal);
       float dv1 = (reveal - d) * 14.0;
       float front = exp(-(dv1 * dv1));
-      col = mix(col, vec3(0.45, 0.94, 1.0), front * 0.85);
-      rPx *= (0.4 + 0.6 * band + front * 0.65);
+      col = mix(col, vec3(0.0, 0.32, 0.65), front * 0.75);
+      rPx *= (0.4 + 0.6 * band + front * 0.55);
       alpha *= band;
-      hi = max(hi, front * 0.8);
+      hi = max(hi, front * 0.55);
     }
-    // Stage 2: partitioning (candidate boundary search -> lock boundaries -> crisp island coloring, NO radar!)
+    // Stage 2: partitioning on white canvas
     else if (u_stage == 2) {
       float st2 = clamp(u_stageT, 0.0, 1.0);
       bool isBoundaryNode = isTie || isPcc || (isBound && layer == 1);
       if (st2 < 0.32) {
-        // Phase 1: cool grey-slate base; candidate boundary nodes blink crisp gold
         if (isBoundaryNode) {
           float blink = 0.5 + 0.5 * sin(u_time * 11.0 + a_timing.x * 24.0);
-          col = mix(vec3(0.96, 0.70, 0.18), vec3(1.0, 0.92, 0.56), blink);
-          rPx *= (1.35 + 0.50 * blink);
+          col = mix(vec3(0.85, 0.47, 0.02), vec3(0.96, 0.62, 0.05), blink);
+          rPx *= (1.35 + 0.45 * blink);
           alpha = 1.0;
-          hi = 0.95;
+          hi = 0.85;
         } else if (layer == 0) {
-          col = vec3(0.30, 0.52, 0.74);
-          alpha = 0.55;
+          col = vec3(0.24, 0.42, 0.76);
+          alpha = 0.68;
         } else {
-          col = vec3(0.24, 0.36, 0.50);
-          alpha = isLv ? 0.30 : 0.44;
+          col = vec3(0.58, 0.65, 0.74);
+          alpha = isLv ? 0.36 : 0.52;
         }
       } else if (st2 < 0.62) {
-        // Phase 2: interior dims deep navy; TRUE boundary nodes lock bright gold-red & enlarged
         if (isBoundaryNode) {
           float pulse = 0.5 + 0.5 * sin((st2 - 0.32) * 56.0);
-          col = mix(vec3(1.0, 0.76, 0.14), vec3(1.0, 0.34, 0.38), 0.36 * pulse);
-          rPx *= (1.65 + 0.52 * pulse);
+          col = mix(vec3(0.86, 0.48, 0.02), vec3(0.86, 0.14, 0.15), 0.40 * pulse);
+          rPx *= (1.60 + 0.45 * pulse);
           alpha = 1.0;
-          hi = 1.15;
+          hi = 1.05;
         } else if (layer == 0) {
-          col = vec3(0.20, 0.42, 0.66);
-          alpha = 0.42;
+          col = vec3(0.32, 0.48, 0.76);
+          alpha = 0.52;
         } else {
-          col = vec3(0.14, 0.22, 0.34);
-          alpha = 0.14;
+          col = vec3(0.60, 0.67, 0.76);
+          alpha = 0.40;
         }
       } else {
-        // Phase 3: crisp block-by-block island coloring (each domain lights up whole!)
         float t = (st2 - 0.62) / 0.38;
         float pSlot = (a_part >= 0.0 && u_partCount > 1.0) ? fract(a_part * 0.6180339) * 0.74 : 0.0;
         float lit = (layer == 0) ? 1.0 : smoothstep(pSlot, pSlot + 0.16, t);
         float pop = (layer == 0) ? 0.0 : sin(lit * 3.1415926);
         if (isBoundaryNode) {
-          col = mix(vec3(1.0, 0.78, 0.20), a_color, 0.32 * lit);
-          rPx *= (1.35 - 0.20 * lit);
+          col = mix(vec3(0.85, 0.47, 0.02), a_color, 0.35 * lit);
+          rPx *= (1.30 - 0.18 * lit);
           alpha = 1.0;
-          hi = 0.75;
+          hi = 0.55;
         } else {
-          col = mix(vec3(0.14, 0.22, 0.34), a_color, lit);
-          col = mix(col, vec3(1.0), pop * 0.38);
-          rPx *= (0.72 + 0.28 * lit + pop * 0.45);
-          alpha = mix(0.14, alpha, lit);
-          hi = max(hi, pop * 0.65);
+          col = mix(vec3(0.60, 0.67, 0.76), a_color, lit);
+          rPx *= (0.78 + 0.22 * lit + pop * 0.42);
+          alpha = mix(0.40, alpha, lit);
+          hi = max(hi, pop * 0.5);
         }
       }
     }
-    // Stage 3: Newton-Schur 3-beat alternating spotlight (outer green <-> core gold <-> outer blue!)
+    // Stage 3: Newton-Schur 3-beat alternating spotlight on white canvas
     else if (u_stage == 3) {
       float bt = clamp(u_beatT, 0.0, 1.0);
       float pulse = 0.55 + 0.45 * sin(bt * 3.1415926);
       if (u_beat == 0) {
-        // Beat 1: Outer dist/MG domains blaze EMERALD GREEN; Main Grid dimmed!
         if (layer == 0) {
-          col = vec3(0.16, 0.28, 0.44);
-          alpha = 0.18;
-          rPx *= 0.85;
+          col = vec3(0.60, 0.67, 0.76);
+          alpha = 0.42;
+          rPx *= 0.88;
         } else {
-          col = mix(vec3(0.0, 0.78, 0.62), vec3(0.32, 1.0, 0.88), 0.45 * pulse);
-          rPx *= (1.05 + 0.24 * pulse);
-          alpha = 0.92;
-          hi = 0.45 * pulse;
+          col = mix(vec3(0.02, 0.54, 0.38), vec3(0.06, 0.70, 0.50), 0.45 * pulse);
+          rPx *= (1.05 + 0.22 * pulse);
+          alpha = 0.94;
+          hi = 0.35 * pulse;
         }
       } else if (u_beat == 1) {
-        // Beat 2: INVERT! Outer dist/MG go DARK; Main Grid squares & boundary diamonds blaze GOLD!
         if (layer == 0 || isTie || isPcc || isBound) {
-          col = mix(vec3(1.0, 0.76, 0.14), vec3(1.0, 0.95, 0.62), 0.55 * pulse);
-          rPx *= (1.32 + 0.42 * pulse);
+          col = mix(vec3(0.85, 0.47, 0.02), vec3(0.95, 0.62, 0.06), 0.45 * pulse);
+          rPx *= (1.30 + 0.36 * pulse);
           alpha = 1.0;
-          hi = 1.05;
+          hi = 0.90;
         } else {
-          col = vec3(0.09, 0.16, 0.26);
-          alpha = 0.12;
-          rPx *= 0.80;
+          col = vec3(0.62, 0.69, 0.78);
+          alpha = 0.36;
+          rPx *= 0.84;
         }
       } else {
-        // Beat 3: Outer dist/MG refresh bright ICE BLUE (back-substitution voltage update)
         if (layer == 0) {
-          col = vec3(0.28, 0.72, 1.0);
-          alpha = 0.65;
+          col = vec3(0.18, 0.45, 0.82);
+          alpha = 0.72;
         } else {
-          col = mix(a_color, vec3(0.28, 0.85, 1.0), 0.58 * (1.0 - bt * 0.4));
-          rPx *= (1.02 + 0.22 * pulse);
-          alpha = 0.92;
-          hi = 0.38 * pulse;
+          col = mix(a_color, vec3(0.01, 0.52, 0.78), 0.55 * (1.0 - bt * 0.4));
+          rPx *= (1.02 + 0.20 * pulse);
+          alpha = 0.94;
+          hi = 0.30 * pulse;
         }
       }
     }
 
-    // Partition selection dimming + highlight
+    // Partition selection: highlight chosen partition, softly mute others so the full network stays visible!
     if (u_selectedPart >= -0.5) {
       bool inSel = abs(a_part - u_selectedPart) < 0.25;
       if (inSel) {
         float p = 0.5 + 0.5 * sin(u_time * 4.2);
-        rPx = max(rPx * 1.42, isLv ? 2.6 : 4.2);
-        col = mix(a_color, vec3(0.95, 1.0, 1.0), 0.18 + 0.14 * p);
+        rPx = max(rPx * 1.42, isLv ? 2.8 : 4.5);
+        col = a_color;
         alpha = 1.0;
-        hi = 0.72 + 0.28 * p;
+        hi = 0.65 + 0.25 * p;
       } else if (isNbHi) {
-        rPx = max(rPx * 1.35, 5.4);
-        col = vec3(0.98, 0.76, 0.22);
+        rPx = max(rPx * 1.32, 5.2);
+        col = vec3(0.85, 0.47, 0.02);
         alpha = 1.0;
-        hi = 0.9;
+        hi = 0.75;
       } else {
-        float lum = dot(col, vec3(0.3, 0.59, 0.11));
-        col = mix(vec3(lum * 0.38, lum * 0.52, lum * 0.72), col, 0.16);
-        alpha = 0.11;
+        col = mix(vec3(0.42, 0.50, 0.60), col, 0.42);
+        alpha = (layer == 0 || layer == 2) ? 0.62 : 0.48;
       }
     }
 
@@ -623,41 +605,42 @@
     vec3 col = v_color;
     float a = fill * v_alpha;
 
-    // Crisp vector inner border on Main squares, Microgrid stars, and Diamonds
+    // Crisp vector strokes calibrated for pure white canvas
     if (sh == 1) {
-      float border = smoothstep(-0.26 - aa, -0.26 + aa, d) * fill;
-      float outerGlow = exp(-max(d, 0.0) * 4.2) * 0.42 * v_alpha;
-      col = mix(col, vec3(0.88, 0.97, 1.0), border * 0.78);
-      // Dark crisp inner center dot accent at larger zoom
+      float border = smoothstep(-0.24 - aa, -0.24 + aa, d) * fill;
+      float outerHalo = exp(-max(d, 0.0) * 5.2) * 0.22 * v_alpha;
+      col = mix(col, vec3(0.0, 0.20, 0.45), border * 0.75);
       float r2 = length(v_uv);
-      col = mix(col, vec3(0.95, 0.99, 1.0), (1.0 - smoothstep(0.0, 0.36, r2)) * 0.35);
-      a = max(a, outerGlow);
-      if (fill < 0.5) col = vec3(0.22, 0.74, 1.0);
+      col = mix(col, vec3(1.0), (1.0 - smoothstep(0.0, 0.30, r2)) * 0.32);
+      a = max(a, outerHalo);
+      if (fill < 0.5) col = vec3(0.0, 0.32, 0.65);
     } else if (sh == 2) {
       float border = smoothstep(-0.18 - aa, -0.18 + aa, d) * fill;
-      float glow = exp(-max(d, 0.0) * 3.4) * 0.55 * v_alpha;
-      col = mix(col, vec3(1.0, 0.96, 1.0), border * 0.65);
+      float glow = exp(-max(d, 0.0) * 4.5) * 0.24 * v_alpha;
+      col = mix(col, col * 0.55, border * 0.75);
       a = max(a, glow);
-      if (fill < 0.4) col = mix(v_color, vec3(0.82, 0.62, 1.0), 0.4);
+      if (fill < 0.4) col = v_color;
     } else if (sh == 3) {
       float ring = smoothstep(-0.22 - aa, -0.22 + aa, d) * fill;
-      float goldHalo = exp(-max(d, 0.0) * 4.5) * 0.45 * v_alpha;
-      col = mix(col, vec3(0.99, 0.82, 0.32), ring * 0.88);
-      a = max(a, goldHalo);
-      if (fill < 0.4) col = vec3(0.98, 0.76, 0.22);
+      float halo = exp(-max(d, 0.0) * 5.0) * 0.24 * v_alpha;
+      col = mix(col, vec3(0.62, 0.32, 0.02), ring * 0.78);
+      a = max(a, halo);
+      if (fill < 0.4) col = vec3(0.85, 0.47, 0.02);
     } else if ((isPcc || isTie || isBound) && v_pxSize > 5.0) {
-      float ring = smoothstep(-0.22 - aa, -0.22 + aa, d) * fill;
-      col = mix(col, vec3(0.98, 0.78, 0.28), ring * 0.65);
+      float ring = smoothstep(-0.24 - aa, -0.24 + aa, d) * fill;
+      col = mix(col, vec3(0.85, 0.47, 0.02), ring * 0.82);
+    } else if (v_pxSize > 5.2) {
+      float rim = smoothstep(-0.18 - aa, -0.18 + aa, d) * fill;
+      col = mix(col, vec3(1.0), rim * 0.55);
     }
 
-    // Highlight halo (selected bus / hover / selected partition pulse)
+    // Highlight halo (selected bus / hover / selected partition)
     if (v_highlight > 0.05) {
-      float hGlow = exp(-max(d, 0.0) * 3.0) * min(0.75, v_highlight * 0.55);
+      float hGlow = exp(-max(d, 0.0) * 3.8) * min(0.40, v_highlight * 0.30);
       if (v_highlight > 1.05) {
-        // Double white-gold selection ring
         float selRing = 1.0 - smoothstep(0.0, aa * 2.2, abs(d - 0.34));
-        col = mix(col, vec3(1.0, 0.94, 0.62), selRing);
-        a = max(a, selRing * 0.98);
+        col = mix(col, vec3(0.06, 0.12, 0.24), selRing);
+        a = max(a, selRing * 0.96);
       }
       a = max(a, hGlow);
     }
@@ -744,12 +727,12 @@
         inSel = true;
         spd *= 1.8;
         alpha = 1.0;
-        col = vec3(0.45, 0.98, 1.0);
+        col = vec3(0.0, 0.48, 0.42);
       } else if (inA || inB) {
         isTieSel = true;
         spd *= 1.6;
         alpha = 1.0;
-        col = vec3(1.0, 0.84, 0.28);
+        col = vec3(0.85, 0.47, 0.02);
       } else {
         gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
         v_color = vec4(0.0);
@@ -763,17 +746,17 @@
       if (u_beat == 0) {
         if (isMainEdge || isCross) { gl_Position = vec4(2.0,2.0,0.0,1.0); v_color = vec4(0.0); return; }
         t = fract(u_beatT * 1.5 + a_info.y);
-        col = vec3(0.1, 0.98, 0.84);
+        col = vec3(0.02, 0.56, 0.40);
         alpha = 0.95;
       } else if (u_beat == 1) {
         if (!isMainEdge && !isCross && !isMainDist && !isDistMg) { gl_Position = vec4(2.0,2.0,0.0,1.0); v_color = vec4(0.0); return; }
         t = fract(u_beatT * 2.0 + a_info.y);
-        col = vec3(1.0, 0.82, 0.26);
+        col = vec3(0.85, 0.47, 0.02);
         alpha = 1.0;
       } else {
         if (isMainEdge || isCross) { gl_Position = vec4(2.0,2.0,0.0,1.0); v_color = vec4(0.0); return; }
         t = fract(1.0 - u_beatT * 1.5 + a_info.y);
-        col = vec3(0.38, 0.86, 1.0);
+        col = vec3(0.01, 0.52, 0.78);
         alpha = 0.95;
       }
     } else {
@@ -782,7 +765,7 @@
     }
 
     if (isOverload && u_stage == 4) {
-      col = vec3(1.0, 0.36, 0.42);
+      col = vec3(0.86, 0.14, 0.15);
       alpha = 1.0;
     }
 
@@ -818,7 +801,7 @@
     float trail = smoothstep(-1.0, 0.35, v_uv.x) * (1.0 - smoothstep(0.0, 0.72, abs(v_uv.y))) * 0.65;
     float a = max(head, trail) * v_color.a;
     if (a < 0.015) discard;
-    vec3 col = mix(v_color.rgb, vec3(1.0), head * 0.55);
+    vec3 col = v_color.rgb * (1.0 - head * 0.18);
     outColor = vec4(col, a);
   }`;
 
@@ -938,7 +921,6 @@
       this.flyAnim = null;
 
       this.layers = { main: true, interface: true, distribution: true, microgrid: true };
-      this.colorMode = 'partition'; // partition | voltage | vm | loading
       this.selectedPartIdx = -1;    // -1 none, 0..P-1
       this.selectedBusIdx = -1;
       this.selectedEdgeIdx = -1;
@@ -1335,39 +1317,16 @@
     _busColorRGB(i) {
       const g = this.g;
       const layer = g.busLayer[i];
-      const kv = g.busKv[i];
-      const mode = this.colorMode;
-
-      if (mode === 'vm') {
-        if (!g.vm || !Number.isFinite(g.vm[i])) return [112, 146, 178];
-        const v = g.vm[i];
-        if (v < 0.94 || v > 1.06) return [255, 77, 94];
-        if (v < 0.97 || v > 1.03) return [245, 183, 49];
-        return [0, 204, 168];
-      }
-      if (mode === 'voltage') {
-        if (kv >= 200) return [245, 140, 82];
-        if (kv >= 100) return [242, 200, 75];
-        if (kv >= 35) return [46, 168, 255];
-        if (kv >= 10) return [0, 196, 167];
-        if (kv >= 1) return [72, 214, 152];
-        return layer === 2 ? [196, 134, 255] : [132, 168, 232];
-      }
-      if (mode === 'loading') {
-        if (layer === 0) return [64, 176, 255];
-        if (layer === 2) return [192, 132, 252];
-        return [92, 150, 198];
-      }
-      // Default: 'partition' — unique graph-colored RGB per partition!
-      if (layer === 0) return [56, 189, 248]; // Crisp State Grid sky-blue squares for Main Grid
+      // Default: 'partition' — strictly partition-based coloring with State Grid Blue main grid
+      if (layer === 0) return [0, 82, 165]; // State Grid Blue squares for Main Grid
       const pi = g.partIdx[i];
       if (g.solved && pi >= 0 && pi * 3 + 2 < g.partRgb.length) {
         return [g.partRgb[pi * 3], g.partRgb[pi * 3 + 1], g.partRgb[pi * 3 + 2]];
       }
-      // Pre-solve preview palette (elegant State Grid deep-blue hierarchy)
-      if (layer === 2) return [196, 134, 255]; // Luminous violet 5-point stars for Microgrids
-      if (g.busFlags[i] & BUS_FLAG_LV) return [42, 166, 174]; // Soft teal for 0.4 kV
-      return [0, 198, 168]; // State Grid emerald-teal for MV backbone
+      // Pre-solve preview palette on pure white canvas
+      if (layer === 2) return [124, 58, 237]; // Crisp royal violet 5-point stars for Microgrids
+      if (g.busFlags[i] & BUS_FLAG_LV) return [13, 148, 136]; // Deep sea-teal for 0.4 kV
+      return [0, 121, 107]; // State-Grid deep emerald-teal for MV distribution
     }
 
     _rebuildStylesAndColors() {
@@ -1403,7 +1362,6 @@
         nc[i * 3] = r; nc[i * 3 + 1] = gr; nc[i * 3 + 2] = b;
       }
 
-      const mode = this.colorMode;
       const hasLv = (g.header?.layers?.lv_bus_count || 0) > 0;
       for (let i = 0; i < m; i++) {
         const u = g.edgeFrom[i], v = g.edgeTo[i];
@@ -1415,41 +1373,28 @@
         const isMgInt = (fl & EDGE_FLAG_MG_INT) !== 0;
         const isMainE = g.busLayer[u] === 0 && g.busLayer[v] === 0;
         const isLvE = ((g.busFlags[u] | g.busFlags[v]) & BUS_FLAG_LV) !== 0;
-        const ld = g.edgeLoading ? g.edgeLoading[i] : NaN;
 
-        let r = 56, gr = 126, b = 178, a = isLvE ? 105 : 155;
-        if (mode === 'loading') {
-          if (Number.isFinite(ld)) {
-            if (ld > 100) { r = 255; gr = 77; b = 94; a = 240; }
-            else if (ld > 80) { r = 245; gr = 183; b = 49; a = 215; }
-            else if (ld > 50) { r = 56; gr = 189; b = 248; a = 170; }
-            else { r = 0; gr = 184; b = 156; a = 128; }
-          } else { r = 64; gr = 94; b = 128; a = 72; }
-        } else if (isOv && g.solved) {
-          r = 255; gr = 77; b = 94; a = 245;
+        let r = 100, gr = 116, b = 139, a = isLvE ? 112 : 168;
+        if (isOv && g.solved) {
+          r = 220; gr = 38; b = 38; a = 245;
         } else if (isMainDist || isDistMg || (isCut && g.solved)) {
-          r = 245; gr = 183; b = 49; a = 128;
+          r = 217; gr = 119; b = 6; a = 158;
         } else if (isMainE) {
-          r = 82; gr = 186; b = 255; a = 225;
+          r = 0; gr = 82; b = 165; a = 225;
         } else if (isMgInt) {
-          r = 192; gr = 132; b = 252; a = 215;
-        } else if (mode === 'partition' && g.solved) {
+          r = 124; gr = 58; b = 237; a = 220;
+        } else if (g.solved) {
           const pi = g.partIdx[u] >= 0 ? g.partIdx[u] : g.partIdx[v];
           if (pi >= 0 && pi * 3 + 2 < g.partRgb.length) {
-            r = Math.round(g.partRgb[pi * 3] * 0.78);
-            gr = Math.round(g.partRgb[pi * 3 + 1] * 0.78);
-            b = Math.round(g.partRgb[pi * 3 + 2] * 0.78);
-            a = isLvE ? (hasLv ? 98 : 140) : 168;
+            r = g.partRgb[pi * 3];
+            gr = g.partRgb[pi * 3 + 1];
+            b = g.partRgb[pi * 3 + 2];
+            a = isLvE ? (hasLv ? 110 : 155) : 185;
           }
-        } else if (mode === 'voltage' || mode === 'vm') {
-          r = (nc[u * 3] + nc[v * 3]) >> 1;
-          gr = (nc[u * 3 + 1] + nc[v * 3 + 1]) >> 1;
-          b = (nc[u * 3 + 2] + nc[v * 3 + 2]) >> 1;
-          a = isLvE ? 96 : 148;
         } else {
-          // Preview mode clean deep-blue lines
-          r = isLvE ? 34 : 30; gr = isLvE ? 118 : 148; b = isLvE ? 148 : 178;
-          a = isLvE ? 88 : 148;
+          // Pre-solve preview: crisp muted teal-slate edges on pure white
+          r = isLvE ? 51 : 15; gr = isLvE ? 138 : 118; b = isLvE ? 138 : 110;
+          a = isLvE ? 95 : 155;
         }
         ec[i * 4] = r; ec[i * 4 + 1] = gr; ec[i * 4 + 2] = b; ec[i * 4 + 3] = a;
       }
@@ -1534,11 +1479,13 @@
       const selP = this.selectedPartIdx;
       const blink = 0.5 + 0.5 * Math.sin(nowSec * 6.5);
 
-      // 1. Main grid crisp glowing backbone lines (when not dimmed)
-      if (this.layers.main && selP < 0 && this.stage !== 1) {
+      // 1. Main grid crisp backbone lines (stay gently visible when a partition is highlighted)
+      if (this.layers.main && this.stage !== 1) {
         const isCoord = (this.stage === 3 && this.solveBeat === 1);
-        const col = isCoord ? [0.99, 0.78, 0.24, 0.92] : [0.28, 0.74, 1.0, 0.55];
-        const w = isCoord ? 3.8 : 2.1;
+        const col = isCoord ? [0.85, 0.47, 0.02, 0.94]
+          : selP >= 0 ? [0.35, 0.48, 0.66, 0.36]
+          : [0.0, 0.32, 0.65, 0.65];
+        const w = isCoord ? 3.8 : selP >= 0 ? 1.5 : 2.1;
         for (let i = 0; i < g.m; i++) {
           if (g.busLayer[g.edgeFrom[i]] === 0 && g.busLayer[g.edgeTo[i]] === 0) {
             items.push([i, col[0], col[1], col[2], col[3], w]);
@@ -1546,7 +1493,7 @@
         }
       }
 
-      // 2. Stage 2 cut-edge golden/crimson laser flash (bold & unmistakable!)
+      // 2. Stage 2 cut-edge crimson/amber flash on white canvas
       if (this.stage === 2 && this.stageT >= 0.30 && g.cutEdges.length && selP < 0) {
         const cap = Math.min(g.cutEdges.length, 4000);
         const inCutPhase = this.stageT < 0.62;
@@ -1554,45 +1501,46 @@
         for (let k = 0; k < cap; k++) {
           const ei = g.cutEdges[k];
           const isTrueCut = (g.edgeFlags[ei] & EDGE_FLAG_CUT) !== 0;
-          const hw = inCutPhase ? ((isTrueCut ? 4.4 : 3.2) + 2.8 * p) : (isTrueCut ? 3.2 : 2.1);
-          const cg = inCutPhase ? (isTrueCut ? 0.25 + 0.25 * p : 0.52 + 0.30 * p) : 0.76;
-          const cb = inCutPhase ? (isTrueCut ? 0.30 : 0.16) : 0.20;
-          items.push([ei, 1.0, cg, cb, inCutPhase ? 0.98 : 0.76, hw]);
+          const hw = inCutPhase ? ((isTrueCut ? 4.2 : 3.0) + 2.4 * p) : (isTrueCut ? 3.0 : 2.0);
+          const cr = isTrueCut ? 0.86 : 0.85;
+          const cg = inCutPhase ? (isTrueCut ? 0.14 + 0.18 * p : 0.44 + 0.18 * p) : 0.47;
+          const cb = isTrueCut ? 0.16 : 0.03;
+          items.push([ei, cr, cg, cb, inCutPhase ? 0.96 : 0.78, hw]);
         }
       }
 
-      // 3. Selected partition: thick glowing internal edges + vivid gold tie lines!
+      // 3. Selected partition: thick saturated internal edges + vivid amber tie lines!
       if (selP >= 0) {
-        const pr = g.partRgb[selP * 3] / 255 || 0.2;
-        const pg = g.partRgb[selP * 3 + 1] / 255 || 0.85;
-        const pb = g.partRgb[selP * 3 + 2] / 255 || 0.95;
+        const pr = g.partRgb[selP * 3] / 255 || 0.0;
+        const pg = g.partRgb[selP * 3 + 1] / 255 || 0.48;
+        const pb = g.partRgb[selP * 3 + 2] / 255 || 0.42;
         let added = 0;
         for (let i = 0; i < g.m; i++) {
           const pa = g.partIdx[g.edgeFrom[i]], pbI = g.partIdx[g.edgeTo[i]];
           if (pa === selP && pbI === selP) {
-            items.push([i, Math.min(1, pr * 1.25), Math.min(1, pg * 1.25), Math.min(1, pb * 1.25), 0.92, 2.5]);
+            items.push([i, pr, pg, pb, 0.94, 2.5]);
             if (++added >= 5000) break;
           }
         }
         const ties = this.partTieEdges[selP] || [];
         for (let k = 0; k < ties.length; k++) {
-          items.push([ties[k], 1.0, 0.78, 0.22, 0.98, 3.8 + 1.0 * blink]);
+          items.push([ties[k], 0.85, 0.47, 0.02, 0.96, 3.6 + 0.9 * blink]);
         }
       }
 
-      // 4. Overloaded branches: pulsing crimson ribbon (visible even from afar!)
+      // 4. Overloaded branches: pulsing crimson ribbon
       if (g.solved && g.overloadEdges.length && this.stage === 4) {
         const cap = Math.min(g.overloadEdges.length, 600);
         for (let k = 0; k < cap; k++) {
           const ei = g.overloadEdges[k];
           const dim = (selP >= 0 && g.partIdx[g.edgeFrom[ei]] !== selP && g.partIdx[g.edgeTo[ei]] !== selP);
-          items.push([ei, 1.0, 0.24 + 0.24 * blink, 0.30 + 0.18 * blink, dim ? 0.30 : 0.96, dim ? 2.4 : (3.6 + 2.4 * blink)]);
+          items.push([ei, 0.86, 0.14 + 0.14 * blink, 0.15 + 0.12 * blink, dim ? 0.28 : 0.94, dim ? 2.2 : (3.4 + 2.0 * blink)]);
         }
       }
 
       // 5. Selected individual edge highlight
       if (this.selectedEdgeIdx >= 0 && this.selectedEdgeIdx < g.m) {
-        items.push([this.selectedEdgeIdx, 1.0, 0.96, 0.65, 1.0, 4.8]);
+        items.push([this.selectedEdgeIdx, 0.06, 0.12, 0.24, 0.95, 4.4]);
       }
 
       const cnt = items.length;
@@ -1677,15 +1625,23 @@
         info[k * 4 + 2] = sz;
         info[k * 4 + 3] = dir;
         if (fl & EDGE_FLAG_OVERLOAD) {
-          col[k * 4] = 1.0; col[k * 4 + 1] = 0.34; col[k * 4 + 2] = 0.42; col[k * 4 + 3] = 0.96;
+          col[k * 4] = 0.86; col[k * 4 + 1] = 0.14; col[k * 4 + 2] = 0.15; col[k * 4 + 3] = 0.95;
         } else if (fl & (EDGE_FLAG_MAIN_DIST | EDGE_FLAG_DIST_MG | EDGE_FLAG_CROSS_PART)) {
-          col[k * 4] = 1.0; col[k * 4 + 1] = 0.80; col[k * 4 + 2] = 0.25; col[k * 4 + 3] = 0.92;
+          col[k * 4] = 0.85; col[k * 4 + 1] = 0.47; col[k * 4 + 2] = 0.02; col[k * 4 + 3] = 0.92;
         } else if (fl & EDGE_FLAG_MG_INT) {
-          col[k * 4] = 0.84; col[k * 4 + 1] = 0.60; col[k * 4 + 2] = 1.0; col[k * 4 + 3] = 0.90;
+          col[k * 4] = 0.49; col[k * 4 + 1] = 0.23; col[k * 4 + 2] = 0.93; col[k * 4 + 3] = 0.88;
         } else if (isMainE) {
-          col[k * 4] = 0.42; col[k * 4 + 1] = 0.88; col[k * 4 + 2] = 1.0; col[k * 4 + 3] = 0.90;
+          col[k * 4] = 0.0; col[k * 4 + 1] = 0.32; col[k * 4 + 2] = 0.65; col[k * 4 + 3] = 0.88;
         } else {
-          col[k * 4] = 0.15; col[k * 4 + 1] = 0.92; col[k * 4 + 2] = 0.82; col[k * 4 + 3] = 0.72;
+          const pi = g.partIdx[u] >= 0 ? g.partIdx[u] : g.partIdx[v];
+          if (pi >= 0 && pi * 3 + 2 < g.partRgb.length) {
+            col[k * 4] = g.partRgb[pi * 3] / 255;
+            col[k * 4 + 1] = g.partRgb[pi * 3 + 1] / 255;
+            col[k * 4 + 2] = g.partRgb[pi * 3 + 2] / 255;
+            col[k * 4 + 3] = 0.78;
+          } else {
+            col[k * 4] = 0.0; col[k * 4 + 1] = 0.47; col[k * 4 + 2] = 0.42; col[k * 4 + 3] = 0.75;
+          }
         }
         parts[k * 2] = g.partIdx[u];
         parts[k * 2 + 1] = g.partIdx[v];
@@ -1702,11 +1658,6 @@
     }
 
     // ── Public Controls ─────────────────────────────────────────────────
-    setColorMode(mode) {
-      this.colorMode = mode;
-      this._rebuildStylesAndColors();
-    }
-
     setLayer(name, enabled) {
       this.layers[name] = !!enabled;
       this.dirty = true;
@@ -2258,7 +2209,8 @@
       if (!g) return;
 
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      // Exact premultiplied source-over blending (prevents alpha*alpha white washout on white canvas!)
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
       const spanW = Math.max(g.bounds[1] - g.bounds[0], 1e-3);
       const fitScale = (this.width * 0.82) / spanW;
@@ -2302,9 +2254,9 @@
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.ribbonCount);
       }
 
-      // 3. GPU Energy Flow Particles (additive glow for premium dispatch look!)
+      // 3. GPU Energy Flow Particles (exact premultiplied source-over blend on white canvas!)
       if (this.particleCount > 0 && g.solved && (this.stage === 3 || (this.stage === 4 && this.flowRunning))) {
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(this.partProg);
         gl.bindVertexArray(this.partVao);
         gl.uniform2f(this.uPart.u_res, this.width, this.height);
@@ -2318,7 +2270,6 @@
         gl.uniform1f(this.uPart.u_speedMul, this.solveSpeed);
         gl.uniform4f(this.uPart.u_layerMask, lm[0], lm[1], lm[2], lm[3]);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.particleCount);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       }
 
       // 4. Instanced SDF vector nodes (ALL 100k+ nodes in 1 draw call!)
@@ -2363,9 +2314,9 @@
       if (!g) return;
       const pos = g.pos, selP = this.selectedPartIdx;
       const blink = 0.5 + 0.5 * Math.sin(nowSec * 6.5);
-      // Batched edges
-      ctx.lineWidth = g.n > 20000 ? 0.55 : 0.9;
-      ctx.strokeStyle = selP >= 0 ? 'rgba(70,108,145,0.12)' : 'rgba(56,162,214,0.34)';
+      // Batched edges on pure white canvas (keep unselected partitions softly visible!)
+      ctx.lineWidth = g.n > 20000 ? 0.65 : 1.0;
+      ctx.strokeStyle = selP >= 0 ? 'rgba(100,116,139,0.38)' : 'rgba(100,116,139,0.46)';
       ctx.beginPath();
       for (let i = 0; i < g.m; i++) {
         const u = g.edgeFrom[i], v = g.edgeTo[i];
@@ -2378,8 +2329,8 @@
 
       // Highlighted partition edges
       if (selP >= 0) {
-        ctx.lineWidth = 1.9;
-        ctx.strokeStyle = g.partColors[selP] || '#38bdf8';
+        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = g.partColors[selP] || '#00796b';
         ctx.beginPath();
         for (let i = 0; i < g.m; i++) {
           const u = g.edgeFrom[i], v = g.edgeTo[i];
@@ -2389,7 +2340,7 @@
           }
         }
         ctx.stroke();
-        ctx.strokeStyle = '#f5b731';
+        ctx.strokeStyle = '#d97706';
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         for (const ei of this.partTieEdges[selP] || []) {
@@ -2400,12 +2351,12 @@
         ctx.stroke();
       }
 
-      // Stage 2 cut-edge flash & coloring wave in Canvas 2D fallback too!
+      // Stage 2 cut-edge flash & coloring wave in Canvas 2D fallback
       if (this.stage === 2 && (g.solved || this.liveMode) && g.cutEdges.length && this.stageT >= 0.30) {
         const inCut = this.stageT < 0.62;
         const cp = 0.5 + 0.5 * Math.sin(this.stageT * 42.0);
-        ctx.strokeStyle = inCut ? `rgba(255,${Math.round(130 + 75 * cp)},48,0.95)` : 'rgba(245,183,49,0.75)';
-        ctx.lineWidth = inCut ? (2.6 + 2.2 * cp) : 1.8;
+        ctx.strokeStyle = inCut ? `rgba(220,${Math.round(38 + 40 * cp)},38,0.95)` : 'rgba(217,119,6,0.82)';
+        ctx.lineWidth = inCut ? (2.6 + 2.0 * cp) : 1.8;
         ctx.beginPath();
         for (let k = 0; k < Math.min(g.cutEdges.length, 1500); k++) {
           const ei = g.cutEdges[k], u = g.edgeFrom[ei], v = g.edgeTo[ei];
@@ -2417,7 +2368,7 @@
 
       // Overloaded edges (only in steady-state Stage 4)
       if (g.solved && g.overloadEdges.length && this.stage === 4) {
-        ctx.strokeStyle = `rgba(255,77,94,${0.65 + 0.35 * blink})`;
+        ctx.strokeStyle = `rgba(220,38,38,${0.70 + 0.30 * blink})`;
         ctx.lineWidth = 2.5 + blink;
         ctx.beginPath();
         for (let k = 0; k < Math.min(g.overloadEdges.length, 400); k++) {
@@ -2429,39 +2380,41 @@
       }
 
       // Nodes
-      const nc = g.nodeColor, step = 1;
-      for (let i = 0; i < g.n; i += step) {
+      const nc = g.nodeColor;
+      for (let i = 0; i < g.n; i++) {
         if (!this._busVisible(i)) continue;
         const x = this.offset.x + pos[i * 2] * this.scale, y = this.offset.y - pos[i * 2 + 1] * this.scale;
         if (x < -12 || x > this.width + 12 || y < -12 || y > this.height + 12) continue;
         const dim = (selP >= 0 && g.partIdx[i] !== selP)
           || (this.stage === 2 && this.stageT >= 0.32 && this.stageT < 0.62 && g.busLayer[i] !== 0 && !(g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)));
         const layer = g.busLayer[i];
-        let fillC = dim ? 'rgba(90,120,152,0.14)' : `rgb(${nc[i * 3]},${nc[i * 3 + 1]},${nc[i * 3 + 2]})`;
+        let fillC = dim
+          ? `rgba(${Math.round(nc[i * 3] * 0.28 + 122 * 0.72)},${Math.round(nc[i * 3 + 1] * 0.28 + 143 * 0.72)},${Math.round(nc[i * 3 + 2] * 0.28 + 168 * 0.72)},${layer === 0 || layer === 2 ? 0.62 : 0.50})`
+          : `rgb(${nc[i * 3]},${nc[i * 3 + 1]},${nc[i * 3 + 2]})`;
         if (this.stage === 2 && (g.solved || this.liveMode) && layer !== 0) {
           const isBN = (g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)) !== 0;
           if (this.stageT < 0.32) {
-            fillC = isBN ? '#ffd147' : 'rgba(60, 92, 128, 0.36)';
+            fillC = isBN ? '#d97706' : 'rgba(148,163,184,0.55)';
           } else if (this.stageT < 0.62) {
-            fillC = isBN ? '#ff7043' : 'rgba(30, 50, 76, 0.16)';
+            fillC = isBN ? '#dc2626' : 'rgba(148,163,184,0.42)';
           } else {
             const lt = (this.stageT - 0.62) / 0.38;
             const pi = g.partIdx[i];
             const slot = pi >= 0 ? ((pi * 0.6180339) % 1) * 0.74 : 0;
-            if (isBN) fillC = '#ffd147';
-            else if (lt < slot) fillC = 'rgba(30, 50, 76, 0.16)';
+            if (isBN) fillC = '#d97706';
+            else if (lt < slot) fillC = 'rgba(148,163,184,0.42)';
           }
         } else if (this.stage === 3 && (g.solved || this.liveMode)) {
           const isBN = (g.busFlags[i] & (BUS_FLAG_BOUNDARY | BUS_FLAG_HAS_TIE | BUS_FLAG_PCC)) !== 0;
-          if (this.solveBeat === 0) fillC = layer === 0 ? 'rgba(40,68,105,0.18)' : '#00e6b8';
-          else if (this.solveBeat === 1) fillC = (layer === 0 || isBN) ? '#ffd147' : 'rgba(25,42,68,0.12)';
-          else fillC = layer === 0 ? '#4ca8e8' : '#38bdf8';
+          if (this.solveBeat === 0) fillC = layer === 0 ? 'rgba(148,163,184,0.48)' : '#059669';
+          else if (this.solveBeat === 1) fillC = (layer === 0 || isBN) ? '#d97706' : 'rgba(148,163,184,0.38)';
+          else fillC = layer === 0 ? '#2563eb' : '#0284c7';
         }
         ctx.fillStyle = fillC;
         if (layer === 0) {
-          const s = dim ? 3.5 : 6.0;
+          const s = dim ? 3.5 : 6.2;
           ctx.fillRect(x - s * 0.5, y - s * 0.5, s, s);
-          if (!dim) { ctx.strokeStyle = '#e0f4ff'; ctx.lineWidth = 1; ctx.strokeRect(x - s * 0.5, y - s * 0.5, s, s); }
+          if (!dim) { ctx.strokeStyle = '#1e3a8a'; ctx.lineWidth = 1; ctx.strokeRect(x - s * 0.5, y - s * 0.5, s, s); }
         } else if (layer === 2) {
           this._drawStar5Path(ctx, x, y, dim ? 3.5 : 6.8, dim ? 1.6 : 3.1);
           ctx.fill();
@@ -2509,8 +2462,8 @@
                 const sp = this.worldToScreen(g.pos[bi * 2], g.pos[bi * 2 + 1]);
                 if (sp.x < -12 || sp.x > this.width + 12 || sp.y < -12 || sp.y > this.height + 12) continue;
                 const dSz = hot ? 7.5 : 4.2;
-                ctx.strokeStyle = hot ? 'rgba(255, 214, 70, 0.96)' : 'rgba(245, 183, 49, 0.38)';
-                ctx.lineWidth = hot ? 1.8 : 1.0;
+                ctx.strokeStyle = hot ? 'rgba(217, 119, 6, 0.96)' : 'rgba(217, 119, 6, 0.42)';
+                ctx.lineWidth = hot ? 1.9 : 1.0;
                 ctx.beginPath();
                 ctx.moveTo(sp.x, sp.y - dSz);
                 ctx.lineTo(sp.x + dSz, sp.y);
@@ -2521,7 +2474,7 @@
               }
             }
           } else {
-            // Phase 2: lock boundary nodes with solid gold diamonds + dark gap & crimson X cut marks!
+            // Phase 2: white severance knockout + crisp crimson X right over the cut midpoint!
             const u = clamp((st2 - 0.32) / 0.30, 0, 1);
             const revealCount = Math.ceil(totalCuts * Math.min(1, u * 1.45));
             for (let k = 0; k < revealCount; k += stride) {
@@ -2532,23 +2485,21 @@
               const pb = this.worldToScreen(g.pos[b * 2], g.pos[b * 2 + 1]);
               const mx = 0.5 * (pa.x + pb.x), my = 0.5 * (pa.y + pb.y);
               if (mx < -16 || mx > this.width + 16 || my < -16 || my > this.height + 16) continue;
-              // Dark severance notch + crisp crimson/gold X right on the cut midpoint
               const cs = isTrueCut ? 6.0 : 3.8;
-              ctx.fillStyle = 'rgba(4, 13, 27, 0.92)';
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
               ctx.beginPath();
-              ctx.arc(mx, my, cs + 2.2, 0, Math.PI * 2);
+              ctx.arc(mx, my, cs + 2.4, 0, Math.PI * 2);
               ctx.fill();
-              ctx.strokeStyle = isTrueCut ? '#ff4d5e' : '#fbbf24';
-              ctx.lineWidth = isTrueCut ? 2.1 : 1.45;
+              ctx.strokeStyle = isTrueCut ? '#dc2626' : '#d97706';
+              ctx.lineWidth = isTrueCut ? 2.2 : 1.5;
               ctx.beginPath();
               ctx.moveTo(mx - cs, my - cs); ctx.lineTo(mx + cs, my + cs);
               ctx.moveTo(mx + cs, my - cs); ctx.lineTo(mx - cs, my + cs);
               ctx.stroke();
-              // Locked gold diamond rings on both boundary endpoints
               for (const ep of [pa, pb]) {
                 const ds = isTrueCut ? 5.8 : 4.2;
-                ctx.strokeStyle = '#ffd147';
-                ctx.lineWidth = 1.3;
+                ctx.strokeStyle = '#d97706';
+                ctx.lineWidth = 1.4;
                 ctx.beginPath();
                 ctx.moveTo(ep.x, ep.y - ds); ctx.lineTo(ep.x + ds, ep.y);
                 ctx.lineTo(ep.x, ep.y + ds); ctx.lineTo(ep.x - ds, ep.y);
@@ -2559,7 +2510,7 @@
           }
           ctx.restore();
         }
-        // Floating sub-step progress pill (3 distinct partitioning steps)
+        // Clean white floating sub-step progress pill
         const stepTxt = this.liveMode && this.livePhaseLabel
           ? this.livePhaseLabel
           : st2 < 0.32
@@ -2567,13 +2518,13 @@
             : st2 < 0.62
               ? `切网步骤 2 · 锁定边界节点并切断 ${totalCuts} 条跨区联络`
               : `切网步骤 3 · ${g.partCount} 个计算域逐块独立着色`;
-        const accent = st2 < 0.32 ? '#f59e0b' : st2 < 0.62 ? '#ff5a67' : '#38bdf8';
+        const accent = st2 < 0.32 ? '#d97706' : st2 < 0.62 ? '#dc2626' : '#0052a5';
         ctx.save();
         ctx.font = '600 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
         const tw = ctx.measureText(stepTxt).width;
         const bw = tw + 34, bh = 32;
-        const bx = (this.width - bw) * 0.5, by = 58;
-        ctx.fillStyle = 'rgba(4, 15, 34, 0.93)';
+        const bx = (this.width - bw) * 0.5, by = 56;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.25;
         ctx.beginPath();
@@ -2584,16 +2535,16 @@
         ctx.beginPath();
         ctx.arc(bx + 14, by + 14, 3.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#edf6ff';
+        ctx.fillStyle = '#0f172a';
         ctx.fillText(stepTxt, bx + 24, by + 18);
-        ctx.fillStyle = 'rgba(56,189,248,0.18)';
+        ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(bx + 14, by + bh - 5, bw - 28, 2.2);
         ctx.fillStyle = accent;
         ctx.fillRect(bx + 14, by + bh - 5, (bw - 28) * st2, 2.2);
         ctx.restore();
       }
 
-      // ── Special Flashing Overload Markers (>100%) ─────────────────────
+      // ── Special Flashing Overload Markers (>100%) on White Canvas ───────
       if (g.solved && g.overloadEdges.length > 0 && this.stage === 4) {
         const placedBadges = [];
         const maxRings = Math.min(g.overloadEdges.length, 60);
@@ -2611,21 +2562,19 @@
           const sp = this.worldToScreen(mx, my);
           if (sp.x < -20 || sp.x > this.width + 20 || sp.y < -20 || sp.y > this.height + 20) continue;
 
-          // Pulsing concentric crimson sonar ring
           const ph = (nowSec * 1.45 + k * 0.19) % 1;
           const ringR = Math.max(1, 5 + (ph < 0 ? ph + 1 : ph) * 16);
-          ctx.strokeStyle = `rgba(255, 77, 94, ${(1 - ph) * 0.9})`;
-          ctx.lineWidth = 1.7;
+          ctx.strokeStyle = `rgba(220, 38, 38, ${(1 - ph) * 0.85})`;
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, ringR, 0, Math.PI * 2);
           ctx.stroke();
 
-          // Sharp pulsing alert triangle core
           const pulse = 0.5 + 0.5 * Math.sin(nowSec * 6.5 + k);
-          const tr = 4.8 + pulse * 1.3;
-          ctx.fillStyle = `rgba(255, 58, 78, ${0.86 + 0.14 * pulse})`;
-          ctx.strokeStyle = '#fff1f2';
-          ctx.lineWidth = 1.1;
+          const tr = 4.8 + pulse * 1.2;
+          ctx.fillStyle = `rgba(220, 38, 38, ${0.88 + 0.12 * pulse})`;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.moveTo(sp.x, sp.y - tr);
           ctx.lineTo(sp.x + tr * 0.92, sp.y + tr * 0.72);
@@ -2634,7 +2583,6 @@
           ctx.fill();
           ctx.stroke();
 
-          // De-cluttered clickable % pill badge
           if (placedBadges.length < maxBadges) {
             const tooClose = placedBadges.some(p => Math.hypot(p.x - sp.x, p.y - sp.y) < (zoomRatio > 3 ? 42 : 68));
             if (!tooClose) {
@@ -2642,14 +2590,14 @@
               const txt = `⚠ ${ld.toFixed(0)}%`;
               const tw = ctx.measureText(txt).width + 10;
               const bx = sp.x + 8, by = sp.y - 16, bh = 16;
-              ctx.fillStyle = 'rgba(84, 12, 24, 0.90)';
-              ctx.strokeStyle = `rgba(255, 77, 94, ${0.7 + 0.3 * pulse})`;
-              ctx.lineWidth = 1;
+              ctx.fillStyle = 'rgba(254, 242, 242, 0.96)';
+              ctx.strokeStyle = `rgba(220, 38, 38, ${0.72 + 0.28 * pulse})`;
+              ctx.lineWidth = 1.1;
               ctx.beginPath();
               ctx.roundRect(bx, by, tw, bh, 4);
               ctx.fill();
               ctx.stroke();
-              ctx.fillStyle = '#ffd6db';
+              ctx.fillStyle = '#b91c1c';
               ctx.fillText(txt, bx + 5, by + 11.5);
               placedBadges.push({ x: sp.x, y: sp.y });
               this.overloadBadgeRects.push({ ei, x: bx - 10, y: by - 4, w: tw + 14, h: bh + 12 });
@@ -2659,7 +2607,7 @@
         ctx.restore();
       }
 
-      // ── Selected Partition Hull Tag & Golden Tie P/Q Badges ───────────
+      // ── Selected Partition Hull Tag & Amber Tie P Badges ──────────────
       if (this.selectedPartIdx >= 0 && g.solved && this.selectedPartIdx < g.partCount) {
         const pi = this.selectedPartIdx;
         const [x0, x1, y0, y1] = g.partBounds[pi];
@@ -2667,11 +2615,11 @@
         const br = this.worldToScreen(x1, y0);
         const rx = tl.x - 14, ry = tl.y - 14;
         const rw = Math.max(28, br.x - tl.x + 28), rh = Math.max(28, br.y - tl.y + 28);
-        const pCol = g.partColors[pi] || '#38bdf8';
+        const pCol = g.partColors[pi] || '#00796b';
         ctx.save();
         ctx.strokeStyle = pCol;
-        ctx.globalAlpha = 0.62;
-        ctx.lineWidth = 1.4;
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 1.5;
         ctx.setLineDash([6, 4]);
         ctx.beginPath();
         ctx.roundRect(rx, ry, rw, rh, 10);
@@ -2685,21 +2633,20 @@
         const tw = ctx.measureText(tag).width + 18;
         const tx = clamp(rx, 14, this.width - tw - 14);
         const ty = clamp(ry - 26, 52, this.height - 34);
-        ctx.fillStyle = 'rgba(6, 20, 42, 0.92)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
         ctx.strokeStyle = pCol;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.roundRect(tx, ty, tw, 22, 5);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = pCol;
         ctx.beginPath();
-        ctx.arc(tx + 9, ty + 11, 3.5, 0, Math.PI * 2);
+        ctx.arc(tx + 9, ty + 11, 3.6, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#e8f3ff';
+        ctx.fillStyle = '#0f172a';
         ctx.fillText(tag, tx + 16, ty + 15);
 
-        // Golden tie P/Q pills (up to 10 non-overlapping)
         ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         const tiePlaced = [];
         for (let k = 0; k < Math.min(ties.length, 16); k++) {
@@ -2708,19 +2655,19 @@
           const sp = this.worldToScreen(0.5 * (g.pos[u * 2] + g.pos[v * 2]), 0.5 * (g.pos[u * 2 + 1] + g.pos[v * 2 + 1]));
           if (sp.x < 10 || sp.x > this.width - 60 || sp.y < 20 || sp.y > this.height - 20) continue;
           if (tiePlaced.some(p => Math.hypot(p.x - sp.x, p.y - sp.y) < 62)) continue;
-          const p = g.edgeP[ei], q = g.edgeQ[ei];
+          const p = g.edgeP[ei];
           const otherP = g.partIdx[u] === pi ? g.partIdx[v] : g.partIdx[u];
           const nbName = otherP < 0 ? '主网' : (g.partNames[otherP] || `P${otherP + 1}`);
           const txt = Number.isFinite(p) ? `↔ ${nbName}  ${p.toFixed(1)} MW` : `↔ ${nbName}`;
           const pw = ctx.measureText(txt).width + 10;
-          ctx.fillStyle = 'rgba(34, 24, 5, 0.90)';
-          ctx.strokeStyle = 'rgba(245, 183, 49, 0.85)';
+          ctx.fillStyle = 'rgba(255, 251, 235, 0.96)';
+          ctx.strokeStyle = '#d97706';
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.roundRect(sp.x - pw * 0.5, sp.y - 9, pw, 17, 4);
           ctx.fill();
           ctx.stroke();
-          ctx.fillStyle = '#fde68a';
+          ctx.fillStyle = '#92400e';
           ctx.fillText(txt, sp.x - pw * 0.5 + 5, sp.y + 3);
           tiePlaced.push(sp);
           if (tiePlaced.length >= 10) break;
@@ -2728,12 +2675,14 @@
         ctx.restore();
       }
 
-      // ── Auto Zoom-LOD Station / Node Names (zero checkbox clutter!) ───
+      // ── Auto Zoom-LOD Station / Node Names (crisp dark ink + white halo) ──
       if (this.selectedPartIdx < 0) {
         ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
         const labeled = [];
         const canPlace = (x, y, minD) => !labeled.some(p => Math.abs(p.x - x) < minD && Math.abs(p.y - y) < 15);
-        // Microgrid names & Main Grid 220/110kV labels on gentle zoom
         if (zoomRatio >= 1.18 && this.layers.microgrid && g.microgrids.length) {
           ctx.font = '600 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
           for (const mg of g.microgrids) {
@@ -2742,27 +2691,29 @@
             const sp = this.worldToScreen(g.pos[pcc * 2], g.pos[pcc * 2 + 1]);
             if (sp.x < 10 || sp.x > this.width - 70 || sp.y < 20 || sp.y > this.height - 20) continue;
             if (!canPlace(sp.x, sp.y, 76)) continue;
-            ctx.fillStyle = 'rgba(216, 180, 254, 0.92)';
+            ctx.fillStyle = '#6d28d9';
+            ctx.strokeText(`★ ${mg.name}`, sp.x + 8, sp.y - 6);
             ctx.fillText(`★ ${mg.name}`, sp.x + 8, sp.y - 6);
             labeled.push(sp);
             if (labeled.length >= 18) break;
           }
         }
         if (zoomRatio >= 1.55 && this.layers.main) {
-          ctx.font = '500 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+          ctx.font = '600 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
           for (let i = 0; i < g.n && labeled.length < 40; i++) {
             if (g.busLayer[i] !== 0) continue;
             const sp = this.worldToScreen(g.pos[i * 2], g.pos[i * 2 + 1]);
             if (sp.x < 10 || sp.x > this.width - 70 || sp.y < 20 || sp.y > this.height - 20) continue;
             if (!canPlace(sp.x, sp.y, 82)) continue;
-            ctx.fillStyle = 'rgba(186, 230, 253, 0.88)';
-            ctx.fillText(`${g.busNames[i]} ${g.busKv[i]}kV`, sp.x + 8, sp.y + 3);
+            const t = `${g.busNames[i]} ${g.busKv[i]}kV`;
+            ctx.fillStyle = '#003a78';
+            ctx.strokeText(t, sp.x + 8, sp.y + 3);
+            ctx.fillText(t, sp.x + 8, sp.y + 3);
             labeled.push(sp);
           }
         }
-        // Individual distribution bus names on deep zoom
         if (zoomRatio >= (g.n > 20000 ? 11.0 : 4.2)) {
-          ctx.font = '10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+          ctx.font = '500 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
           const wTL = this.screenToWorld(0, 0), wBR = this.screenToWorld(this.width, this.height);
           const xMin = Math.min(wTL.x, wBR.x), xMax = Math.max(wTL.x, wBR.x);
           const yMin = Math.min(wTL.y, wBR.y), yMax = Math.max(wTL.y, wBR.y);
@@ -2772,7 +2723,8 @@
             if (!this._busVisible(i)) continue;
             const sp = this.worldToScreen(wx, wy);
             if (!canPlace(sp.x, sp.y, 72)) continue;
-            ctx.fillStyle = 'rgba(203, 226, 248, 0.82)';
+            ctx.fillStyle = '#334155';
+            ctx.strokeText(g.busNames[i], sp.x + 6, sp.y - 4);
             ctx.fillText(g.busNames[i], sp.x + 6, sp.y - 4);
             labeled.push(sp);
           }
@@ -2780,12 +2732,12 @@
         ctx.restore();
       }
 
-      // ── Stage 3: 3-Beat Newton-Schur Step Lamp + Live Residual Sparkline (NO radar circle!) ──
+      // ── Stage 3: 3-Beat Newton-Schur Step Lamp + Live Residual Sparkline ──
       if (this.stage === 3) {
         const beatDefs = [
-          ['① 外围各区消元', '#00e6b8'],
-          ['② 主网边界协调', '#ffd147'],
-          ['③ 修正并行回代', '#38bdf8'],
+          ['① 外围各区消元', '#059669'],
+          ['② 主网边界协调', '#d97706'],
+          ['③ 修正并行回代', '#0284c7'],
         ];
         ctx.save();
         ctx.font = '600 11.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
@@ -2794,9 +2746,9 @@
         const totW = segW.reduce((a, b) => a + b, 0) + gap * 2 + 16;
         const bh = 30;
         let sx = (this.width - totW) * 0.5;
-        const by = 58;
-        ctx.fillStyle = 'rgba(4, 14, 32, 0.92)';
-        ctx.strokeStyle = 'rgba(100, 160, 215, 0.34)';
+        const by = 56;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.strokeStyle = '#cbd5e1';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(sx, by, totW, bh, 15);
@@ -2811,9 +2763,9 @@
             ctx.beginPath();
             ctx.roundRect(sx, by + 4, w, bh - 8, 11);
             ctx.fill();
-            ctx.fillStyle = '#041222';
+            ctx.fillStyle = '#ffffff';
           } else {
-            ctx.fillStyle = 'rgba(138, 168, 200, 0.48)';
+            ctx.fillStyle = '#94a3b8';
           }
           ctx.fillText(lbl, sx + padX, by + 19);
           sx += w + gap;
@@ -2824,7 +2776,7 @@
         }
       }
 
-      // ── Hovered / Selected Glass Tooltip ──────────────────────────────
+      // ── Hovered / Selected Crisp White Tooltip ────────────────────────
       const tipBus = this.hoverBusIdx >= 0 ? this.hoverBusIdx : this.selectedBusIdx;
       if (tipBus >= 0 && tipBus < g.n) {
         const sp = this.worldToScreen(g.pos[tipBus * 2], g.pos[tipBus * 2 + 1]);
@@ -2836,7 +2788,7 @@
           const line2 = g.solved && g.vm && Number.isFinite(g.vm[tipBus])
             ? `V = ${g.vm[tipBus].toFixed(4)} pu · θ = ${g.va[tipBus].toFixed(2)}° · 负荷 ${g.busLoad[tipBus].toFixed(2)} MW`
             : `母线 #${tipBus + 1} · 负荷 ${g.busLoad[tipBus].toFixed(2)} MW · 待求解`;
-          this._drawTooltip(ctx, sp.x + 12, sp.y - 12, line1, line2, pi >= 0 ? g.partColors[pi] : '#38bdf8');
+          this._drawTooltip(ctx, sp.x + 12, sp.y - 12, line1, line2, pi >= 0 ? g.partColors[pi] : '#0052a5');
         }
       } else if (this.hoverEdgeIdx >= 0 && this.hoverEdgeIdx < g.m) {
         const ei = this.hoverEdgeIdx;
@@ -2848,20 +2800,11 @@
         const line2 = g.solved && Number.isFinite(g.edgeP[ei])
           ? `P = ${g.edgeP[ei].toFixed(2)} MW · Q = ${g.edgeQ[ei].toFixed(2)} Mvar${Number.isFinite(ld) ? ` · 负载率 ${ld.toFixed(1)}%` : ''}`
           : `额定容量 ${Number.isFinite(g.edgeRate[ei]) ? g.edgeRate[ei].toFixed(1) + ' MVA' : '未设'}`;
-        this._drawTooltip(ctx, sp.x + 12, sp.y - 12, line1, line2, (Number.isFinite(ld) && ld > 100) ? '#ff4d5e' : '#f5b731');
+        this._drawTooltip(ctx, sp.x + 12, sp.y - 12, line1, line2, (Number.isFinite(ld) && ld > 100) ? '#dc2626' : '#d97706');
       }
-
-      // Subtle engine telemetry corner chip
-      ctx.save();
-      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tele = `${this.isWebGL ? 'WebGL2' : 'Canvas2D'} · ${g.n.toLocaleString()} 节点 · ${g.m.toLocaleString()} 支路 · ${zoomRatio.toFixed(1)}× · ${this.fps} FPS`;
-      ctx.fillStyle = 'rgba(136, 168, 202, 0.72)';
-      ctx.textAlign = 'right';
-      ctx.fillText(tele, this.width - 14, this.height - 10);
-      ctx.restore();
     }
 
-    _drawTooltip(ctx, x, y, line1, line2, accent = '#38bdf8') {
+    _drawTooltip(ctx, x, y, line1, line2, accent = '#00796b') {
       ctx.save();
       ctx.font = '600 11px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
       const w1 = ctx.measureText(line1).width;
@@ -2870,17 +2813,21 @@
       const bw = Math.max(w1, w2) + 20, bh = 38;
       const bx = clamp(x, 12, this.width - bw - 12);
       const by = clamp(y - bh, 52, this.height - bh - 26);
-      ctx.fillStyle = 'rgba(4, 15, 34, 0.94)';
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.14)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 3;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
       ctx.roundRect(bx, by, bw, bh, 6);
       ctx.fill();
+      ctx.shadowColor = 'transparent';
       ctx.stroke();
-      ctx.fillStyle = '#edf6ff';
+      ctx.fillStyle = '#0f172a';
       ctx.font = '600 11px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
       ctx.fillText(line1, bx + 10, by + 15);
-      ctx.fillStyle = '#9ec2e6';
+      ctx.fillStyle = '#475569';
       ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillText(line2, bx + 10, by + 30);
       ctx.restore();
@@ -2894,8 +2841,8 @@
       const bx = this.width - w - 16, by = 56;
       const beatNames = ['① 局部并行消元', '② 边界等值协调', '③ 修正回传回代'];
       ctx.save();
-      ctx.fillStyle = 'rgba(5, 18, 38, 0.90)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(bx, by, w, h, 8);
@@ -2903,14 +2850,14 @@
       ctx.stroke();
 
       ctx.font = '600 10px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
-      ctx.fillStyle = this.solveBeat === 1 ? '#f5b731' : this.solveBeat === 0 ? '#00e6c3' : '#52c8ff';
+      ctx.fillStyle = this.solveBeat === 1 ? '#d97706' : this.solveBeat === 0 ? '#059669' : '#0284c7';
       const curIter = g.iterNumbers[this.solveIterIdx] ?? (this.solveIterIdx + 1);
       ctx.fillText(`第 ${curIter} 轮 · 共 ${n} 轮 · ${beatNames[this.solveBeat]}`, bx + 10, by + 16);
 
       const logs = vals.map(v => Math.log10(Math.max(v, 1e-12)));
       const lo = Math.min(...logs) - 0.5, hi = Math.max(...logs) + 0.5, span = Math.max(hi - lo, 1);
       const gx0 = bx + 12, gx1 = bx + w - 12, gy0 = by + 26, gy1 = by + h - 18;
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.strokeStyle = '#cbd5e1';
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const px = gx0 + (n === 1 ? 0.5 : i / (n - 1)) * (gx1 - gx0);
@@ -2920,7 +2867,7 @@
       ctx.stroke();
 
       const upto = Math.min(n - 1, this.solveIterIdx);
-      ctx.strokeStyle = '#00d8b6';
+      ctx.strokeStyle = '#00796b';
       ctx.lineWidth = 2;
       ctx.beginPath();
       for (let i = 0; i <= upto; i++) {
@@ -2932,13 +2879,13 @@
 
       const cx = gx0 + (n === 1 ? 0.5 : upto / (n - 1)) * (gx1 - gx0);
       const cy = gy0 + ((hi - logs[upto]) / span) * (gy1 - gy0);
-      ctx.fillStyle = '#f5b731';
+      ctx.fillStyle = '#d97706';
       ctx.beginPath();
       ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = '#9ac0e4';
+      ctx.fillStyle = '#475569';
       ctx.fillText(`残差 ${vals[upto].toExponential(2)} MVA`, bx + 10, by + h - 5);
       ctx.restore();
     }

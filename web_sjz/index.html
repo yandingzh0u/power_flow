@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>主配微协同潮流仿真与调度平台</title>
+  <title>主配微潮流仿真平台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css?v=__ASSET_VERSION__">
 </head>
@@ -10,14 +10,14 @@
 <header class="dispatch-bar" role="banner">
   <div class="brand">
     <div class="brand-crest" aria-hidden="true">
-      <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
-        <polygon points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5" stroke="#00d8b6" stroke-width="1.8" fill="rgba(0,184,156,0.16)"/>
-        <path d="M15.4 6.2L9.2 15h4.5l-1.1 6.8L18.8 13h-4.5l1.1-6.8z" fill="#e8f8ff"/>
+      <svg viewBox="0 0 28 28" width="20" height="20" fill="none">
+        <polygon points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5" stroke="#7dd3fc" stroke-width="1.9" fill="rgba(255,255,255,0.12)"/>
+        <path d="M15.4 6.2L9.2 15h4.5l-1.1 6.8L18.8 13h-4.5l1.1-6.8z" fill="#ffffff"/>
       </svg>
     </div>
     <div class="brand-title">
-      <h1>主配微系统潮流仿真平台</h1>
-      <span class="brand-sub">STATE GRID · 调度级全网协同分析</span>
+      <h1>主配微潮流仿真平台</h1>
+      <span class="brand-sub">国家电网 · 调度级全网协同分析</span>
     </div>
   </div>
 
@@ -27,7 +27,7 @@
       <strong id="folderName">尚未上传</strong>
       <button id="datasetInfoBtn" class="link-btn" disabled title="查看当前数据集文件清单">详情</button>
     </div>
-    <button class="btn btn-import" id="uploadBtn" title="导入单个或多个 .dat 文件或压缩包" disabled>＋ 导入 DAT</button>
+    <button class="btn btn-import" id="uploadBtn" title="导入单个或多个 .dat 文件或压缩包" disabled>导入 DAT</button>
     <input type="file" id="datInput" accept=".dat,.zip,.tar,.tar.gz,.tgz" multiple hidden>
     <div id="snapshotGroup" class="snapshot-group" hidden>
       <div id="snapshotChoices" class="snapshot-options" role="group" aria-label="选择计算时刻"></div>
@@ -36,10 +36,9 @@
       <option value="partitioned-nr">加权分区 + 并行 Newton–Schur</option>
       <option value="nr">普通牛顿法</option>
       <option value="damped-nr">阻尼牛顿法</option>
-      <option value="bpa-style">解耦启动 + 牛顿法</option>
     </select>
-    <button class="btn btn-run" id="runBtn" disabled><span id="runIcon">▶</span> <span id="runText">运行潮流校核</span></button>
-    <button class="btn btn-export" id="exportBtn" title="导出完整结构化 JSON 结果文件" disabled>⬇ 导出结果 JSON</button>
+    <button class="btn btn-run" id="runBtn" disabled><span id="runIcon">▶</span> <span id="runText">运行潮流</span></button>
+    <button class="btn btn-export" id="exportBtn" title="导出完整结构化 JSON 结果文件" disabled>导出 JSON</button>
   </div>
 
   <div class="bar-right">
@@ -47,7 +46,7 @@
       <button class="tab active" data-tab="topology">全网拓扑</button>
       <button class="tab" data-tab="analysis">潮流与分区分析</button>
     </nav>
-    <button id="drawerToggleBtn" class="btn btn-ghost" title="展开或收起元件详情与实时日志抽屉" aria-expanded="false">
+    <button id="drawerToggleBtn" class="btn btn-ghost" title="展开或收起元件详情与实时日志" aria-expanded="false">
       面板 <span id="logBadge" class="mini-badge">0</span>
     </button>
     <div class="conn-indicator" title="本地计算服务状态">
@@ -55,41 +54,6 @@
     </div>
   </div>
 </header>
-
-<section class="status-strip" aria-label="全网实时概况">
-  <div class="strip-item">
-    <span class="s-key">规模</span>
-    <strong id="busKpi">—</strong>
-    <em id="busSub">等待导入 DAT</em>
-  </div>
-  <span class="strip-sep"></span>
-  <div class="strip-item">
-    <span class="s-key">线路与变压器</span>
-    <strong id="edgeKpi">—</strong>
-  </div>
-  <span class="strip-sep"></span>
-  <div class="strip-item strip-loading">
-    <span class="s-key">最高负载率</span>
-    <strong id="loadingKpi">—</strong>
-    <em id="loadingSub">线路与变分别统计</em>
-    <button id="jumpOverloadBtn" class="overload-jump" hidden title="点击逐一飞览定位越限元件">⚠ <span id="overloadCountTxt">0</span> 越限跳转</button>
-  </div>
-  <span class="strip-sep"></span>
-  <div class="strip-item">
-    <span class="s-key">计算域收敛</span>
-    <strong id="partitionKpi">—</strong>
-    <em id="partitionSub">主配微协同</em>
-  </div>
-  <span class="strip-sep"></span>
-  <div class="strip-item">
-    <span class="s-key">总用时</span>
-    <strong id="timeKpi">—</strong>
-    <em id="timeSub">待运行</em>
-    <button id="timingBtn" class="link-btn" disabled>明细</button>
-  </div>
-  <div class="strip-spacer"></div>
-  <span id="resultOrigin" class="origin-tag">等待上传数据</span>
-</section>
 
 <noscript><div class="startup-error" role="alert">浏览器禁用了 JavaScript，无法运行交互页面。</div></noscript>
 <div id="startupError" class="startup-error" role="alert" hidden>
@@ -105,43 +69,29 @@
 </section>
 
 <main class="main-shell">
-  <!-- ── TOPOLOGY FULL-VIEWPORT WORKBENCH ── -->
+  <!-- ── TOPOLOGY FULL-VIEWPORT CLEAN WHITE WORKBENCH ── -->
   <section id="view-topology" class="view active">
     <div class="stage-layout">
       <div class="canvas-column">
         <div class="map-wrap" id="mapWrap">
           <div class="dispatch-grid-bg" aria-hidden="true"></div>
-          <canvas id="topology" aria-label="主配微全网 WebGL 拓扑"></canvas>
+          <canvas id="topology" aria-label="主配微全网拓扑"></canvas>
           <canvas id="topologyOverlay" aria-label="拓扑交互与标注层"></canvas>
 
-          <!-- Floating Top-Left Compact Controls (NO 电流动画 / NO 节点名称 checkboxes!) -->
+          <!-- Minimal Top-Left Search + Conditional Clear Highlight -->
           <div class="hud-toolbar">
             <div class="search-box">
               <span class="search-ico" aria-hidden="true">⌕</span>
               <input id="search" placeholder="搜索母线 · 支路 · 分区 · 回车定位" aria-label="搜索元件">
             </div>
-            <select id="colorSelect" class="hud-select" aria-label="拓扑着色模式">
-              <option value="partition">按分区着色</option>
-              <option value="voltage">按电压等级</option>
-              <option value="vm">按节点电压</option>
-              <option value="loading">按负载率</option>
-            </select>
-            <div class="layer-pills" role="group" aria-label="图层显隐">
-              <button class="layer-pill active" data-layer="main" title="主网 · 正方形"><i class="ico-sq"></i>主网 <b id="mainCount">0</b></button>
-              <button class="layer-pill active" data-layer="interface" title="主配接口与跨区边界 · 菱形"><i class="ico-dia"></i>接口 <b id="interfaceCount">0</b></button>
-              <button class="layer-pill active" data-layer="distribution" title="配网全量节点 · 圆形"><i class="ico-cir"></i>配网 <b id="distributionCount">0</b></button>
-              <button class="layer-pill active" data-layer="microgrid" title="微网子系统 · 五角星"><i class="ico-star">★</i>微网 <b id="microCount">0</b></button>
-            </div>
-            <button id="clearHighlightBtn" class="hud-action gold" hidden title="清除当前分区高亮 · ESC">✕ 清除高亮</button>
+            <button id="clearHighlightBtn" class="hud-action" hidden title="清除当前分区高亮 · ESC">✕ 清除高亮</button>
           </div>
 
-          <!-- Floating Top-Right Compact Stage Banner -->
-          <div class="hud-stage">
+          <!-- Transient Top-Center Running / Error Pill (auto-hides in steady state) -->
+          <div id="liveBanner" class="live-banner" hidden>
             <span class="stage-dot" id="stageDot"></span>
-            <div class="stage-copy">
-              <strong id="stageText">等待导入 DAT 算例</strong>
-              <small id="stageSub">导入即显全网拓扑 · 点击运行后直接出结果，底部可按需重播分区与迭代动画</small>
-            </div>
+            <strong id="stageText"></strong>
+            <small id="stageSub"></small>
           </div>
 
           <!-- Floating Bottom-Right Camera Controls -->
@@ -151,43 +101,46 @@
             <button id="zoomOut" title="缩小">−</button>
           </div>
 
-          <!-- Subtle Bottom-Left Geometry Legend -->
+          <!-- Single Clean Bottom-Left Legend -->
           <div class="hud-legend" aria-label="图例说明">
             <span><i class="lg-sq"></i>主网</span>
-            <span><i class="lg-cir"></i>配网</span>
+            <span><i class="lg-cir"></i>配网 · 按分区着色</span>
             <span><i class="lg-star">★</i>微网</span>
             <span><i class="lg-dia"></i>边界与 PCC</span>
-            <span><i class="lg-ov">▲</i>越限闪烁 &gt;100%</span>
-            <span class="lg-tip">单击高亮整区 · 双击飞览聚焦 · 滚轮缩放自动显名</span>
+            <span><i class="lg-ov">▲</i>越限 &gt;100%</span>
+            <button id="mapOverloadBtn" class="legend-ov-btn" hidden title="点击逐一飞览定位越限支路">⚠ <span id="mapOverloadCount">0</span> 越限定位</button>
+            <span class="lg-tip">单击高亮整区 · 双击聚焦 · 滚轮缩放</span>
           </div>
 
-          <!-- Empty State Card -->
+          <!-- Clean Empty State -->
           <div id="mapEmpty" class="map-empty">
             <div class="empty-crest" aria-hidden="true">
-              <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
-                <circle cx="32" cy="32" r="28" stroke="rgba(0,216,182,0.35)" stroke-width="1.5" stroke-dasharray="5 4"/>
-                <polygon points="32,10 51,21 51,43 32,54 13,43 13,21" stroke="#38bdf8" stroke-width="1.6" fill="rgba(8,36,70,0.65)"/>
-                <path d="M34.5 18L22.5 34h8.6l-1.9 12.2L41.5 30h-8.6L34.5 18z" fill="#00d8b6"/>
+              <svg viewBox="0 0 64 64" width="48" height="48" fill="none">
+                <circle cx="32" cy="32" r="28" stroke="rgba(0,82,165,0.28)" stroke-width="1.5" stroke-dasharray="5 4"/>
+                <polygon points="32,11 50,21.5 50,42.5 32,53 14,42.5 14,21.5" stroke="#0052a5" stroke-width="1.8" fill="rgba(0,82,165,0.06)"/>
+                <path d="M34.5 18L22.5 34h8.6l-1.9 12.2L41.5 30h-8.6L34.5 18z" fill="#0052a5"/>
               </svg>
             </div>
-            <h2 id="mapEmptyTitle">请导入 DAT 潮流算例文件</h2>
-            <p id="mapEmptyDesc">支持 2,000 至 100,000+ 节点全量同屏 WebGL2 渲染 · 导入后即刻呈现拓扑，无需等待求解</p>
-            <button class="btn btn-import btn-lg" id="emptyUploadBtn">＋ 选择 DAT 文件或压缩包</button>
+            <h2 id="mapEmptyTitle">请导入 DAT 潮流算例</h2>
+            <p id="mapEmptyDesc">支持 2,000 至 100,000+ 节点全量同屏渲染 · 导入即显拓扑，按分区高对比着色</p>
+            <button class="btn btn-import btn-lg" id="emptyUploadBtn">选择 DAT 文件或压缩包</button>
           </div>
         </div>
 
-        <!-- Always-Expanded Bottom 4-Stage & Iteration Replay Dock -->
-        <details id="replayDetails" class="replay-dock" open>
+        <!-- Compact Collapsible Bottom Replay Dock (collapsed by default for clean canvas!) -->
+        <details id="replayDetails" class="replay-dock">
           <summary class="dock-summary">
-            <span class="dock-title">演进与迭代记录</span>
+            <span class="dock-caret">▸</span>
+            <span class="dock-title">过程动画与逐轮回放</span>
             <span id="replayCount" class="dock-badge">待运行</span>
+            <span id="replayLabel" class="replay-readout">导入 DAT 后可预览，运行后可按需重播分区与迭代过程</span>
           </summary>
           <div class="dock-body" id="replayControls">
             <div class="stage-pills" role="group" aria-label="动画阶段重播">
               <button class="sp-btn" data-stage="1" id="stBtn1" disabled title="重播阶段 ①：分层径向点亮">① 拓扑点亮</button>
-              <button class="sp-btn" data-stage="2" id="stBtn2" disabled title="重播阶段 ②：耦合权重扫描 → 选边切分 → 分区染色">② 分区演化</button>
+              <button class="sp-btn" data-stage="2" id="stBtn2" disabled title="重播阶段 ②：识别边界与分区染色">② 分区演化</button>
               <button class="sp-btn" data-stage="3" id="stBtn3" disabled title="重播阶段 ③：Newton–Schur 并行三拍迭代">③ 并行迭代</button>
-              <button class="sp-btn active" data-stage="4" id="stBtn4" disabled title="切换阶段 ④：稳态潮流粒子与越限闪烁">④ 稳态潮流</button>
+              <button class="sp-btn active" data-stage="4" id="stBtn4" disabled title="切换阶段 ④：稳态潮流">④ 稳态潮流</button>
             </div>
             <span class="dock-sep"></span>
             <div class="iter-controls">
@@ -202,12 +155,11 @@
               </select>
               <button id="replayLive" class="btn-mini outline" disabled>最终结果</button>
             </div>
-            <span id="replayLabel" class="replay-readout">导入 DAT 后可预览拓扑，运行后可逐轮重播</span>
           </div>
         </details>
       </div>
 
-      <!-- Collapsible Right Glass Drawer (starts collapsed so topology takes ~98% width!) -->
+      <!-- Collapsible Right Clean Light Drawer -->
       <aside id="sideDrawer" class="side-drawer is-collapsed" aria-label="详情与日志面板">
         <div class="drawer-head">
           <div class="drawer-tabs">
@@ -220,12 +172,12 @@
         <div id="dpanel-detail" class="drawer-body active">
           <section class="d-card">
             <div class="d-card-head">
-              <div><span class="eyebrow">ELEMENT STATUS</span><h3 id="detailTitle">节点与元件状态</h3></div>
+              <div><span class="eyebrow">ELEMENT</span><h3 id="detailTitle">节点与元件状态</h3></div>
               <span id="detailTag" class="tag-pill">等待选择</span>
             </div>
             <div id="detailEmpty" class="detail-empty">
               单击拓扑中任意母线、线路或变压器<br>
-              <small>所属分区全量点线自动高亮，双击飞览适配</small>
+              <small>所属分区全量点线自动高亮，双击飞览聚焦</small>
             </div>
             <div id="detailGrid" class="detail-grid" hidden></div>
             <div id="detailUpdated" class="detail-updated">状态来源：等待上传数据</div>
@@ -233,7 +185,7 @@
 
           <section class="d-card">
             <div class="d-card-head">
-              <div><span class="eyebrow">PARTITION &amp; TIES</span><h3>所选计算域 · 边界交换</h3></div>
+              <div><span class="eyebrow">PARTITION</span><h3>所选计算域 · 边界交换</h3></div>
               <button id="flyPartBtn" class="link-btn" hidden>定位整区 ⌖</button>
             </div>
             <div id="partitionTrace" class="partition-trace">点击配网或微网节点，查看所属计算域、相邻分区、工作线程、残差及跨区联络有功无功。</div>
@@ -259,14 +211,52 @@
     </div>
   </section>
 
-  <!-- ── ANALYSIS TAB (same data source as exported JSON, server-paginated for 100k!) ── -->
+  <!-- ── ANALYSIS TAB (All KPI Summaries + Convergence + Residual + Tables) ── -->
   <section id="view-analysis" class="view analysis-view">
     <div class="analysis-hero">
       <div>
-        <h2>潮流与分区综合分析报表</h2>
-        <p>与「导出结果 JSON」采用完全一致的后端求解数据；支持 10 万级节点服务端秒级分页检索，点击任意行可一键跳转至拓扑定位。</p>
+        <div class="hero-title-row">
+          <h2>潮流与分区综合分析</h2>
+          <span id="resultOrigin" class="origin-tag">等待上传数据</span>
+        </div>
+        <p>与「导出 JSON」采用完全一致的后端求解数据；支持 10 万级节点分页检索，点击任意行可跳转拓扑定位。</p>
       </div>
-      <button id="exportAnalysisBtn" class="btn btn-export btn-lg" disabled>⬇ 导出完整结果 JSON</button>
+      <button id="exportAnalysisBtn" class="btn btn-export btn-lg" disabled>导出完整结果 JSON</button>
+    </div>
+
+    <!-- Summary KPI Strip (Moved here from Topology view so Topology stays clean!) -->
+    <div class="analysis-kpis" aria-label="求解核心指标">
+      <div class="kpi-card">
+        <span class="kpi-key">收敛与最大残差</span>
+        <strong id="convergeKpi">—</strong>
+        <em id="convergeSub">运行后展示收敛轮数与 MVA 残差</em>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-key">网络规模</span>
+        <strong id="busKpi">—</strong>
+        <em id="busSub">等待导入 DAT</em>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-key">计算域收敛</span>
+        <strong id="partitionKpi">—</strong>
+        <em id="partitionSub">主配微协同</em>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-key">最高负载率</span>
+        <div class="kpi-val-row">
+          <strong id="loadingKpi">—</strong>
+          <button id="jumpOverloadBtn" class="overload-jump" hidden title="点击跳转拓扑定位越限元件">⚠ <span id="overloadCountTxt">0</span> 越限跳转</button>
+        </div>
+        <em id="loadingSub">线路与变分别统计</em>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-key">总用时</span>
+        <div class="kpi-val-row">
+          <strong id="timeKpi">—</strong>
+          <button id="timingBtn" class="link-btn" disabled>明细</button>
+        </div>
+        <em id="timeSub">待运行</em>
+      </div>
     </div>
 
     <div class="analysis-top">

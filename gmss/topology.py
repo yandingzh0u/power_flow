@@ -16,41 +16,41 @@ ROOT = Path(__file__).resolve().parents[1]
 LAYOUT_VERSION = 'v4_dispersed'
 DEFAULT_LAYOUT_CACHE_DIR = ROOT / 'runtime' / 'layout_cache'
 
-# 24 high-contrast perceptual colors calibrated for deep State-Grid navy (#061224).
-# Pure crimson (#ff4d5e) is reserved for overload alerts and pure gold (#f5b731)
+# 24 high-contrast perceptual colors calibrated for a crisp white engineering canvas (#ffffff).
+# Pure crimson (#dc2626) is reserved for overload alerts and vivid amber (#d97706)
 # is reserved for cross-partition boundary highlights.
 _BASE_PALETTE_HSL = [
-    (174, 0.78, 0.54),  # SG teal
-    (199, 0.88, 0.60),  # sky cyan
-    (216, 0.85, 0.65),  # azure blue
-    (152, 0.72, 0.56),  # emerald mint
-    (266, 0.74, 0.69),  # soft violet
-    (326, 0.72, 0.67),  # orchid rose
-    (132, 0.64, 0.58),  # jade green
-    (186, 0.82, 0.58),  # turquoise
-    (244, 0.76, 0.71),  # periwinkle
-    (28,  0.82, 0.64),  # warm apricot
-    (96,  0.60, 0.60),  # spring leaf
-    (292, 0.66, 0.68),  # lilac magenta
-    (162, 0.74, 0.62),  # seafoam
-    (208, 0.86, 0.68),  # ice blue
-    (14,  0.78, 0.66),  # coral peach
-    (68,  0.62, 0.58),  # soft lime
-    (230, 0.78, 0.67),  # bright indigo
-    (342, 0.70, 0.69),  # blush pink
-    (144, 0.66, 0.63),  # pale emerald
-    (192, 0.76, 0.66),  # aqua mist
-    (278, 0.70, 0.72),  # amethyst
-    (38,  0.74, 0.65),  # sand amber (distinct from vivid gold #f5b731)
-    (114, 0.58, 0.62),  # sage mint
-    (310, 0.64, 0.67),  # mauve pink
+    (174, 0.84, 0.36),  # deep SG teal
+    (204, 0.86, 0.42),  # cerulean blue
+    (148, 0.72, 0.37),  # emerald green
+    (268, 0.72, 0.50),  # royal violet
+    (326, 0.74, 0.46),  # rose magenta
+    (24,  0.86, 0.46),  # burnt tangerine
+    (190, 0.84, 0.38),  # deep cyan
+    (244, 0.72, 0.52),  # indigo iris
+    (112, 0.62, 0.38),  # forest leaf
+    (294, 0.66, 0.46),  # orchid purple
+    (14,  0.80, 0.48),  # vermilion coral
+    (160, 0.78, 0.36),  # jade pine
+    (220, 0.80, 0.46),  # cobalt blue
+    (338, 0.72, 0.48),  # berry pink
+    (82,  0.66, 0.37),  # olive lime
+    (280, 0.68, 0.48),  # amethyst
+    (182, 0.80, 0.35),  # sea turquoise
+    (256, 0.70, 0.51),  # slate violet
+    (132, 0.68, 0.36),  # malachite
+    (310, 0.68, 0.45),  # plum magenta
+    (198, 0.82, 0.40),  # ocean blue
+    (32,  0.80, 0.44),  # copper ochre
+    (166, 0.72, 0.40),  # verdigris
+    (234, 0.74, 0.48),  # sapphire indigo
 ]
 
 
 def _hsl_to_rgb255(h_deg: float, s: float, l: float) -> tuple[int, int, int]:
     h = (h_deg % 360.0) / 360.0
-    s = max(0.32, min(0.92, s))
-    l = max(0.46, min(0.76, l))
+    s = max(0.45, min(0.92, s))
+    l = max(0.32, min(0.54, l))
     r, g, b = colorsys.hls_to_rgb(h, l, s)
     return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))
 
@@ -158,9 +158,9 @@ def assign_partition_colors(parts, edges_part_pairs=None, lines=None, trafos=Non
             dr = ((step * 5) % 7) - 3
             dg = ((step * 3) % 7) - 3
             db = ((step * 2) % 7) - 3
-            r = max(45, min(245, r + dr))
-            g = max(45, min(245, g + dg))
-            b = max(45, min(245, b + db))
+            r = max(28, min(220, r + dr))
+            g = max(28, min(220, g + dg))
+            b = max(28, min(220, b + db))
             step += 1
         used_rgb.add((r, g, b))
         rgb[i] = (r, g, b)

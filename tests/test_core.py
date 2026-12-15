@@ -49,7 +49,7 @@ class CoreTests(unittest.TestCase):
         for hour,expected in (('13',74.89468623),('20',83.57982937)):
             source=original_dat(hour)
             digest=hashlib.sha256(source.read_bytes()).hexdigest()
-            for algorithm in ('nr','damped-nr','bpa-style','partitioned-nr'):
+            for algorithm in ('nr','damped-nr','partitioned-nr'):
                 events=[]
                 result=run_case(source,algorithm,lambda kind,data:events.append((kind,data)),builtin=True,partitioned=algorithm!='partitioned-nr')
                 scene=result['scenario']; run=result['run']; lookup={b['id']:b for b in scene['buses']}
@@ -105,13 +105,24 @@ class CoreTests(unittest.TestCase):
             path=Path(directory)/'custom.dat'
             path.write_text('\n'.join(['(POWERFLOW)','/MVA_BASE=100\\','/NETWORK_DATA\\',
                                        *rows,'/SOLUTION\\','>SOL_ITER,DECOUPLED=2,NEWTON=15<','(END)'])+'\n',encoding='gbk')
-            for algorithm in ('nr','damped-nr','bpa-style','partitioned-nr'):
+            for algorithm in ('nr','damped-nr','partitioned-nr'):
                 result=run_case(path,algorithm,builtin=False)
                 self.assertTrue(result['run']['converged'])
                 self.assertEqual(result['scenario']['bus_count'],2)
                 self.assertEqual(result['scenario']['microgrids'],[])
                 self.assertEqual(result['run']['partition_failed'],0)
                 self.assertEqual(set(result['layout']),{'1','2'})
+
+    def test_unsupported_control_command_is_not_silently_ignored(self):
+        from gmss.raw_solver import validate_bpa_scope
+        from gmss.dat import read_dat
+        source=ROOT/'datasets/shijiazhuang/20点sim2合并anony.dat'
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'unsupported.dat'
+            path.write_bytes(source.read_bytes()+b'\n/LTC=OFF\\\n')
+            _,buses,_,_=read_dat(path)
+            with self.assertRaisesRegex(ValueError,'Unsupported DAT command'):
+                validate_bpa_scope(path,buses)
 
 
 if __name__=='__main__':unittest.main()

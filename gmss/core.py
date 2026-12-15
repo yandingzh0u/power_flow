@@ -20,7 +20,7 @@ from .microgrid import microgrid_states
 
 ROOT = Path(__file__).resolve().parents[1]
 ALGORITHMS = {'partitioned-nr': '加权分区 + 并行 Newton–Schur', 'nr': '普通牛顿法',
-              'damped-nr': '阻尼牛顿法', 'bpa-style': '解耦启动 + 牛顿法'}
+              'damped-nr': '阻尼牛顿法'}
 
 
 def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=False, partitioned=False,

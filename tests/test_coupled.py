@@ -134,17 +134,14 @@ class CoupledTests(unittest.TestCase):
             solve_coupled(100., buses, y, [], workers=1)
 
     def test_nonzero_slack_angle_near_resistive_and_negative_x_star(self):
-        from gmss.bpa import SolutionOptions, solve_bpa_style
         # Non-zero BS angle (90 deg) must converge cleanly in all solvers
         buses, y, parts = loop_case()
         buses[0]['va'] = 90.0
         vc, dc = solve_coupled(100., buses, y, parts, workers=2)
         vg, _ = newton(100., buses, y)
         vd, _ = newton(100., buses, y, damped=True)
-        vb, _ = solve_bpa_style(100., buses, y, SolutionOptions())
         np.testing.assert_allclose(vc, vg, atol=1e-10)
         np.testing.assert_allclose(vd, vg, atol=1e-10)
-        np.testing.assert_allclose(vb, vg, atol=1e-10)
 
         # Near-resistive branch (eps_x = 1e-12) triggers pivot growth guard cleanly
         rbuses = [

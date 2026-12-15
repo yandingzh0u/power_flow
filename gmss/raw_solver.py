@@ -19,7 +19,6 @@ import numpy as np
 from scipy.sparse import coo_matrix
 
 from .dat import read_dat, stamp, newton, branch_flow, impedance_policy
-from .bpa import SolutionOptions, solve_bpa_style, allocate_be_reactive
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRANSFORMER_BASE_MVA = 100.0
@@ -133,7 +132,7 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
           transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
     raw_bytes = path.read_bytes()
     digest = hashlib.sha256(raw_bytes).hexdigest()
-    if algorithm not in ("nr", "damped-nr", "bpa-style", "partitioned-nr"):
+    if algorithm not in ("nr", "damped-nr", "partitioned-nr"):
         raise ValueError(f"Unknown algorithm: {algorithm}")
     text = raw_bytes.decode("gbk")
     base, buses, branches, instructions, model_parse_ms = parse_model(path, transformer_base_mva, text=text)
@@ -207,7 +206,6 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
             observer({'kind': 'iteration', **row, 'voltage': value[group_index] if value is not None else None, 'base': base})
 
     solver_details = None
-    reference_voltage = None
     numerical_started = time.perf_counter()
     if algorithm == "partitioned-nr":
         from .coupled import solve_coupled
@@ -218,13 +216,6 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
             model['parts'] = parts
         v_reduced, solver_details = solve_coupled(base, reduced, y_reduced, parts, progress)
         history = solver_details['history']
-    elif algorithm == "bpa-style":
-        options = SolutionOptions.from_instructions(instructions)
-        v_reduced, solver_details = solve_bpa_style(base, reduced, y_reduced, options, progress)
-        history = [row["max_mismatch_pu"] for row in solver_details["trace"]]
-        # Same raw model, separate pure-NR path: isolate the effect of startup.
-        reference_reduced, _ = newton(base, reduced, y_reduced)
-        reference_voltage = reference_reduced[group_index]
     else:
         v_reduced, history = newton(base, reduced, y_reduced, observer=progress, damped=algorithm == "damped-nr")
     numerical_solve_ms = (time.perf_counter() - numerical_started) * 1000
@@ -286,11 +277,6 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
                       "apparent_power_loading_percent": float(abs(power) / rate * 100) if rate else None,
                       "active_power_ratio_percent": float(abs(power.real) / rate * 100) if rate else None})
     flows.sort(key=lambda r: r["source_line"])
-    if algorithm == 'bpa-style':
-        for row in flows:
-            for quantity in ("current", "apparent_power"):
-                loading = row[quantity + "_loading_percent"]
-                row[quantity + "_overload_excess_percent"] = max(0.0, loading - 100) if loading is not None else None
     mismatch = recovered - allocations
     equation_residual = max(abs(mismatch.real).max(), abs(mismatch.imag).max())
     # Test KCL at every original bus, including recovered ideal-branch flows.
@@ -307,14 +293,6 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
                  "net_q_injection_mvar": rec_q[i],
                  "be_q_mvar": rec_q[i] + b["load_q"] if b["subtype"] == "E" else None}
                 for i, b in enumerate(buses)]
-    if algorithm == 'bpa-style':
-        for bus, row in zip(buses, bus_rows):
-            row.update({"raw_qmax_mvar": bus["raw_qmax_mvar"], "raw_qmin_mvar": bus["raw_qmin_mvar"],
-                        "required_voltage_support_q_mvar": None, "allocated_q_generation_mvar": None,
-                        "unscheduled_q_mvar": None, "q_allocation_status": "not a BE bus"})
-            if bus["subtype"] == "E":
-                row["required_voltage_support_q_mvar"] = row["be_q_mvar"]
-                row.update(allocate_be_reactive(row["be_q_mvar"], bus["raw_qmax_mvar"], bus["raw_qmin_mvar"]))
     source_label = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
     summary = {"model_parse_ms": model_parse_ms, "numerical_solve_ms": numerical_solve_ms,
                "source": source_label, "source_sha256": digest,
@@ -343,38 +321,6 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
             "above_100_percent": sum(r["current_loading_percent"] > 100 for r in rated),
             "above_200_percent": sum(r["current_loading_percent"] > 200 for r in rated),
             "top_5": sorted(rated, key=lambda r: r["current_loading_percent"], reverse=True)[:5]}
-    if reference_voltage is not None:
-        comparison = {"max_complex_voltage_difference_pu": float(max(abs(voltage - reference_voltage))),
-                      "max_ordinary_branch_end_power_difference_mva": 0.0,
-                      "target_loading_difference_percentage_points": 0.0}
-        for branch in ordinary:
-            current = branch_flow(branch, voltage, base)
-            reference = branch_flow(branch, reference_voltage, base)
-            for side in ("from", "to"):
-                difference = complex(current[f"p_{side}_mw"] - reference[f"p_{side}_mw"],
-                                     current[f"q_{side}_mvar"] - reference[f"q_{side}_mvar"])
-                comparison["max_ordinary_branch_end_power_difference_mva"] = max(
-                    comparison["max_ordinary_branch_end_power_difference_mva"], float(abs(difference)))
-            if branch["from"][0] == "GXVS2" and branch["to"][0] == "GXVY2":
-                comparison["target_loading_difference_percentage_points"] = abs(
-                    current["current_loading_percent"] - reference["current_loading_percent"])
-        if comparison["max_complex_voltage_difference_pu"] > 1e-6 or comparison["max_ordinary_branch_end_power_difference_mva"] > 1e-3:
-            raise RuntimeError(f"BPA-style and pure Newton reached different results: {comparison}")
-        be_rows = [row for row in bus_rows if row["type"] == "E"]
-        summary.update({"algorithm": algorithm, "solver_details": solver_details,
-                        "decoupled_half_steps_executed": sum(row["stage"] in ("decoupled_P", "decoupled_Q") for row in solver_details["trace"]),
-                        "pure_newton_comparison": comparison,
-                        "BE_reactive_allocation": {
-                            "BE_count": len(be_rows),
-                            "unresolved_raw_Q_range_count": sum(row["unscheduled_q_mvar"] is None for row in be_rows),
-                            "unscheduled_above_0_5_mvar_count": sum(abs(row["unscheduled_q_mvar"] or 0) > 0.5 for row in be_rows),
-                            "target_GXVY2": next((row for row in be_rows if row["name"] == "GXVY2"), None),
-                            "interpretation": "Q required to hold V is not proof of installed reactive capability; raw Q ranges are not field validated"},
-                        "controls": "B=PQ; BE=fixed P,V with unscheduled Q allowed; BS=fixed V,angle; fixed raw T taps; no other control cards in supplied cases",
-                        "loading_definitions": {
-                            "current_loading_percent": "100 * max(|S_from|/|V_from_pu|, |S_to|/|V_to_pu|) / rate_MVA",
-                            "apparent_power_loading_percent": "100 * max(|S_from|, |S_to|) / rate_MVA",
-                            "overload_excess_percent": "max(loading_percent - 100, 0); differs from loading percent"}})
     if solver_details is not None:
         summary['solver_details'] = solver_details
     summary['partitioning'] = model.get('partitioning')
