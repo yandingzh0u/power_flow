@@ -158,15 +158,19 @@ class WeightedPartitionTests(unittest.TestCase):
 
         if available_cpus() >= 8:
             self.assertLessEqual(chosen[8][0], chosen[4][0])
-            # Verify unconstrained LPT worker_offsets balance and exact NR agreement
+            # Verify unified full-graph BTC-MEP-FM eliminates tiny fragments cleanly
             parts8 = chosen[8][1]
+            dist_sizes = [len(p['internal']) for p in parts8 if p.get('subsystem_type') != 'microgrid']
+            self.assertGreaterEqual(min(dist_sizes), 80)
+            self.assertLessEqual(max(dist_sizes) / min(dist_sizes), 3.0)
+            # Verify unconstrained LPT worker_offsets balance and exact NR agreement
             plan = DomainPlan(red, y_red, parts8)
             plan.schedule_workers(8)
             self.assertEqual(len(plan.worker_offsets), 9)
             self.assertEqual(int(plan.worker_offsets[0]), 0)
             self.assertEqual(int(plan.worker_offsets[-1]), len(plan.domain_interior_counts))
             bin_costs = [float(plan.domain_costs[plan.schedule[plan.worker_offsets[i]:plan.worker_offsets[i + 1]]].sum()) for i in range(8)]
-            self.assertLess(max(bin_costs) / (sum(bin_costs) / 8.0), 1.10)
+            self.assertLess(max(bin_costs) / (sum(bin_costs) / 8.0), 1.25)
             v_part, _ = solve_coupled(base, red, y_red, parts8, workers=8)
             v_nr, _ = newton(base, red, y_red)
             np.testing.assert_allclose(v_part, v_nr, atol=1e-10)

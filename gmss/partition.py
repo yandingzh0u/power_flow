@@ -1,17 +1,23 @@
-"""SOTA hybrid power-grid partitioning: Biconnected Tree-Contraction +
-Multilevel Electrical Partitioning + Connected FM Balancing (BTC-MEP-FM).
+"""Unified electrical-weighted power-grid partitioning: Main+Distribution
+2-Core Tree-Contraction + Multilevel k-Way METIS + Connected FM Balancing
+(BTC-MEP-FM) with Main-Coordinator Projection.
 
 Electrical inputs (Ybus / branch impedances / controls) are never modified.
-- Radial (tree) distribution components are partitioned in O(n) native Numba
-  via exact bottom-up electrical-weighted subtree peeling with bounded balance
-  and root-remnant re-bisection (provably minimum cut count k-1, zero leaf
-  fragments, tight node-count balance).
-- Cyclic / meshed distribution components undergo 2-core tree-appendage
-  contraction, balanced multilevel k-way METIS (ufactor + minconn + multi-cut),
-  strict connectivity enforcement with small-fragment absorption, and connected
-  boundary Fiduccia-Mattheyses (FM) size-balancing refinement.
-- Microgrids remain protected independent domains; small disconnected feeders
-  stay separate domains and share a CPU work queue.
+- Partitioning runs directly on the connected non-microgrid system graph
+  (main >= 35 kV backbone + distribution < 35 kV feeders, including three-winding
+  transformer star points), assigning balance weight 1 to distribution buses and
+  0 to main-grid coordinator buses.
+- Radial (tree) subgraphs are partitioned in O(n) native Numba via exact
+  bottom-up electrical-weighted subtree peeling with bounded balance and
+  worklist re-bisection (zero hub cascade overflow).
+- Cyclic / meshed graphs undergo O(n) 2-core peeling, tree-appendage
+  contraction, contiguous multilevel k-way METIS (contig=1 + minconn + ufactor),
+  strict connectivity enforcement with weighted small-fragment absorption, and
+  connected boundary Fiduccia-Mattheyses (FM) balancing.
+- Projecting each strictly single-connected supply zone onto distribution buses
+  yields balanced, electrically cohesive distribution domains while keeping all
+  >= 35 kV main buses in the shared Schur coordinator and all microgrids as
+  protected independent domains.
 """
 from __future__ import annotations
 
@@ -124,13 +130,43 @@ def _extract_subgraph_csr(g_indptr, g_indices, w_data, nodes, global_to_local):
 
 
 @njit(cache=True)
-def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
+def _peel_two_core_numba(indptr, indices):
+    """Exact O(N + E) iterative degree-1 peeling to separate radial trees from the 2-core."""
+    n = len(indptr) - 1
+    rem_deg = np.empty(n, dtype=np.int32)
+    peeled = np.zeros(n, dtype=np.bool_)
+    queue = np.empty(n, dtype=np.int32)
+    head = 0
+    tail = 0
+    for u in range(n):
+        d = indptr[u + 1] - indptr[u]
+        rem_deg[u] = d
+        if d <= 1:
+            queue[tail] = u
+            tail += 1
+    while head < tail:
+        u = queue[head]
+        head += 1
+        if peeled[u]:
+            continue
+        peeled[u] = True
+        for k in range(indptr[u], indptr[u + 1]):
+            v = indices[k]
+            if not peeled[v]:
+                rem_deg[v] -= 1
+                if rem_deg[v] == 1:
+                    queue[tail] = v
+                    tail += 1
+    return peeled
+
+
+@njit(cache=True)
+def _bisect_subtree_numba(indptr, indices, eweights, node_w, members, weighted_mode):
     """Exact optimal electrical-weighted bisection of a single connected tree subset."""
     m = len(members)
-    if m < 4:
+    if m < 2:
         return np.zeros(m, dtype=np.int32), 1
     n_tot = len(indptr) - 1
-    # Map member global-local id -> 0..m-1
     in_sub = np.full(n_tot, -1, dtype=np.int32)
     for i in range(m):
         in_sub[members[i]] = i
@@ -157,17 +193,22 @@ def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
                 tail += 1
 
     if tail < m:
-        # Not connected (should never happen for a valid tree subset)
         return np.zeros(m, dtype=np.int32), 1
 
-    sz = np.ones(m, dtype=np.int32)
+    sz = np.empty(m, dtype=np.int32)
+    for i in range(m):
+        sz[i] = node_w[members[i]]
     for idx in range(m - 1, 0, -1):
         ui = order[idx]
         sz[parent[ui]] += sz[ui]
 
-    half = 0.5 * float(m)
-    lo = max(2.0, 0.32 * float(m))
-    hi = min(float(m) - 2.0, 0.68 * float(m))
+    tot_w = float(sz[0])
+    if tot_w < 4.0:
+        return np.zeros(m, dtype=np.int32), 1
+
+    half = 0.5 * tot_w
+    lo = max(2.0, 0.32 * tot_w)
+    hi = min(tot_w - 2.0, 0.68 * tot_w)
     ew_sorted = np.sort(parent_ew[1:])
     ew_scale = ew_sorted[len(ew_sorted) // 2] if len(ew_sorted) > 0 else 1.0
     if ew_scale <= 0.0:
@@ -177,8 +218,8 @@ def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
     best_cost = 1e300
     fallback_u = -1
     fallback_cost = 1e300
-    lo_wide = max(2.0, 0.18 * float(m))
-    hi_wide = min(float(m) - 2.0, 0.82 * float(m))
+    lo_wide = max(2.0, 0.18 * tot_w)
+    hi_wide = min(tot_w - 2.0, 0.82 * tot_w)
     for i in range(1, m):
         si = float(sz[i])
         dev = (si - half) / half
@@ -198,7 +239,6 @@ def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
     if best_u < 0:
         return labels, 1
 
-    # Mark subtree of best_u as side 1
     child_cnt = np.zeros(m, dtype=np.int32)
     for i in range(1, m):
         child_cnt[parent[i]] += 1
@@ -229,19 +269,22 @@ def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
 
 
 @njit(cache=True)
-def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighted_mode):
-    """Exact O(n)-class electrical-weighted balanced tree partitioner.
+def _partition_tree_exact_numba(indptr, indices, eweights, node_w, root, target, weighted_mode):
+    """Exact O(n)-class electrical-weighted balanced tree partitioner with arbitrary node weights.
 
     Guarantees:
       - 100% single connected component per partition
       - Global minimum cut-edge count (k - 1 cuts for k partitions)
-      - Tight node-count balance (~[0.70*ideal, 1.30*ideal]) with smart root re-bisection
+      - Tight weighted balance (~[0.70*ideal, 1.30*ideal]) with hub-cascade protection
       - Strong preference for cutting weakest electrical edges (transformers/weak ties)
       - Zero 1-node leaf fragments on high-degree star hubs
     """
     n = len(indptr) - 1
     part_id = np.full(n, -1, dtype=np.int32)
-    if n <= target:
+    n_w = 0
+    for i in range(n):
+        n_w += node_w[i]
+    if n_w <= target or n <= 1:
         for i in range(n):
             part_id[i] = 0
         return part_id, 1
@@ -283,8 +326,8 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
         ch_idx[ch_pos[p]] = u
         ch_pos[p] += 1
 
-    k_est = max(2, int(round(n / float(target))))
-    ideal = float(n) / float(k_est)
+    k_est = max(2, int(round(n_w / float(target))))
+    ideal = float(n_w) / float(k_est)
     lo = max(2.0, 0.70 * ideal)
     hi = max(lo + 1.0, 1.30 * ideal)
     hi_hard = max(hi + 1.0, 1.45 * ideal)
@@ -295,14 +338,14 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
     if ew_scale <= 0.0:
         ew_scale = 1.0
 
-    rem_sz = np.ones(n, dtype=np.int32)
+    rem_sz = node_w.copy()
     alive = np.ones(n, dtype=np.bool_)
     bfs_buf = np.empty(n, dtype=np.int32)
     next_part = 0
 
     for idx in range(n - 1, -1, -1):
         u = order[idx]
-        total = 1
+        total = node_w[u]
         for ci in range(ch_ptr[u], ch_ptr[u + 1]):
             c = ch_idx[ci]
             if alive[c]:
@@ -317,7 +360,7 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
             small_sz = 1
             small_ew = 1e300
             star_v = -1
-            star_sz = n + 1
+            star_sz = n_w + 1
             star_ew = 1e300
             for ci in range(ch_ptr[u], ch_ptr[u + 1]):
                 c = ch_idx[ci]
@@ -431,13 +474,15 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
 
         handled = False
         if next_part > 0 and rem_root < 0.60 * ideal:
-            psizes = np.zeros(next_part, dtype=np.int32)
+            pweights = np.zeros(next_part, dtype=np.int32)
+            pcounts = np.zeros(next_part, dtype=np.int32)
             for i in range(n):
                 pid = part_id[i]
                 if pid >= 0:
-                    psizes[pid] += 1
+                    pweights[pid] += node_w[i]
+                    pcounts[pid] += 1
             best_adj = -1
-            best_adj_sz = n + 1
+            best_adj_w = n_w + 1
             best_adj_ew = -1.0
             for i in range(st):
                 w = bfs_buf[i]
@@ -446,24 +491,23 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                     if not alive[c]:
                         pid = part_id[c]
                         if pid >= 0:
-                            psz = psizes[pid]
+                            pw = pweights[pid]
                             ew = parent_ew[c]
-                            if psz < best_adj_sz or (psz == best_adj_sz and ew > best_adj_ew):
-                                best_adj_sz = psz
+                            if pw < best_adj_w or (pw == best_adj_w and ew > best_adj_ew):
+                                best_adj_w = pw
                                 best_adj = pid
                                 best_adj_ew = ew
             if best_adj >= 0:
-                combined = rem_root + best_adj_sz
-                if combined <= 1.35 * ideal:
-                    # Direct absorption stays strictly within upper bound!
+                combined_w = rem_root + best_adj_w
+                if combined_w <= 1.35 * ideal or rem_root == 0:
                     for i in range(st):
                         w = bfs_buf[i]
                         alive[w] = False
                         part_id[w] = best_adj
                     handled = True
                 elif rem_root < 0.48 * ideal:
-                    # Merge small root remnant + adjacent part and re-bisect into 2 equal halves!
-                    merged = np.empty(combined, dtype=np.int32)
+                    merged_cnt = st + pcounts[best_adj]
+                    merged = np.empty(merged_cnt, dtype=np.int32)
                     pos = 0
                     for i in range(st):
                         merged[pos] = bfs_buf[i]
@@ -473,15 +517,15 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                         if part_id[i] == best_adj:
                             merged[pos] = i
                             pos += 1
-                    blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, merged, weighted_mode)
+                    blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, node_w, merged, weighted_mode)
                     if bcnt == 2:
                         new_pid = next_part
                         next_part += 1
-                        for i in range(combined):
+                        for i in range(merged_cnt):
                             part_id[merged[i]] = best_adj if blab[i] == 0 else new_pid
                         handled = True
-                    elif float(combined) <= hi_hard or rem_root < 4:
-                        for i in range(combined):
+                    elif float(combined_w) <= hi_hard or rem_root < 4:
+                        for i in range(merged_cnt):
                             part_id[merged[i]] = best_adj
                         handled = True
 
@@ -494,46 +538,56 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
 
     # Recursively re-bisect any remaining oversized tree partition (> 1.45 * ideal) if splittable
     max_parts = next_part + max(32, 2 * k_est)
-    psizes = np.zeros(max_parts, dtype=np.int32)
+    pweights = np.zeros(max_parts, dtype=np.int32)
+    pcounts = np.zeros(max_parts, dtype=np.int32)
     for i in range(n):
-        psizes[part_id[i]] += 1
+        pid = part_id[i]
+        pweights[pid] += node_w[i]
+        pcounts[pid] += 1
     work_q = np.empty(max_parts, dtype=np.int32)
     wq_h = 0
     wq_t = 0
     for pid in range(next_part):
-        if psizes[pid] > 1.45 * ideal:
+        if pweights[pid] > 1.45 * ideal:
             work_q[wq_t] = pid
             wq_t += 1
     while wq_h < wq_t and next_part < max_parts:
         pid = work_q[wq_h]
         wq_h += 1
-        sz_p = psizes[pid]
-        if sz_p <= 1.45 * ideal:
+        if pweights[pid] <= 1.45 * ideal:
             continue
-        members = np.empty(sz_p, dtype=np.int32)
+        cnt_p = pcounts[pid]
+        members = np.empty(cnt_p, dtype=np.int32)
         pos = 0
         for i in range(n):
             if part_id[i] == pid:
                 members[pos] = i
                 pos += 1
-        blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode)
+        blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, node_w, members, weighted_mode)
         if bcnt == 2:
             new_pid = next_part
             next_part += 1
-            cnt0 = 0
-            cnt1 = 0
-            for i in range(sz_p):
+            w0 = 0
+            w1 = 0
+            c0 = 0
+            c1 = 0
+            for i in range(cnt_p):
+                u = members[i]
                 if blab[i] == 1:
-                    part_id[members[i]] = new_pid
-                    cnt1 += 1
+                    part_id[u] = new_pid
+                    w1 += node_w[u]
+                    c1 += 1
                 else:
-                    cnt0 += 1
-            psizes[pid] = cnt0
-            psizes[new_pid] = cnt1
-            if cnt0 > 1.45 * ideal and wq_t < max_parts:
+                    w0 += node_w[u]
+                    c0 += 1
+            pweights[pid] = w0
+            pcounts[pid] = c0
+            pweights[new_pid] = w1
+            pcounts[new_pid] = c1
+            if w0 > 1.45 * ideal and wq_t < max_parts:
                 work_q[wq_t] = pid
                 wq_t += 1
-            if cnt1 > 1.45 * ideal and wq_t < max_parts:
+            if w1 > 1.45 * ideal and wq_t < max_parts:
                 work_q[wq_t] = new_pid
                 wq_t += 1
 
@@ -592,28 +646,30 @@ def _is_non_articulation(indptr, indices, part_id, pid, remove_u, part_size):
     return len(need) == 0
 
 
-def _connected_fm_balance(indptr, indices, ew, part_id, n_parts, target, weighted_mode):
-    """Connected boundary Fiduccia-Mattheyses (FM) size-balancing refinement pass."""
-    n = len(part_id)
-    psizes = np.bincount(part_id, minlength=n_parts).astype(np.int32)
-    hi_lim = int(1.30 * target)
-    lo_lim = int(0.88 * target)
-    if not np.any(psizes > hi_lim):
+def _connected_fm_balance(indptr, indices, ew, node_w, part_id, n_parts, target, weighted_mode):
+    """Connected boundary Fiduccia-Mattheyses (FM) weighted size-balancing refinement pass."""
+    pweights = np.bincount(part_id, weights=node_w, minlength=n_parts).astype(np.int32)
+    pcounts = np.bincount(part_id, minlength=n_parts).astype(np.int32)
+    hi_lim = int(1.25 * target)
+    lo_lim = int(0.92 * target)
+    if not np.any(pweights > hi_lim):
         return part_id
 
     for _pass in range(3):
         moved_any = False
-        oversized = [int(p) for p in np.argsort(-psizes) if psizes[p] > hi_lim]
+        oversized = [int(p) for p in np.argsort(-pweights) if pweights[p] > hi_lim]
         if not oversized:
             break
         for pid in oversized:
-            if psizes[pid] <= hi_lim:
+            if pweights[pid] <= hi_lim:
                 continue
             members = np.flatnonzero(part_id == pid)
-            # Collect boundary candidates adjacent to smaller neighbor partitions
             cands = []
             for u in members:
                 u = int(u)
+                wu = int(node_w[u])
+                if wu <= 0:
+                    continue
                 int_w = 0.0
                 nb_w = {}
                 for k in range(indptr[u], indptr[u + 1]):
@@ -622,58 +678,47 @@ def _connected_fm_balance(indptr, indices, ew, part_id, n_parts, target, weighte
                     pv = int(part_id[v])
                     if pv == pid:
                         int_w += w
-                    elif psizes[pv] < min(lo_lim, psizes[pid] - 2):
+                    elif pweights[pv] < min(lo_lim, pweights[pid] - 2):
                         nb_w[pv] = nb_w.get(pv, 0.0) + w
                 if nb_w:
-                    best_nb = max(nb_w, key=lambda p: (nb_w[p], -psizes[p]))
+                    best_nb = max(nb_w, key=lambda p: (nb_w[p], -pweights[p]))
                     gain = nb_w[best_nb] - int_w
-                    cands.append((gain, -psizes[best_nb], u, best_nb))
+                    cands.append((gain, -pweights[best_nb], u, best_nb, wu))
             if not cands:
                 continue
             cands.sort(reverse=True)
-            budget = int(psizes[pid] - target)
-            for _gain, _nsz, u, dst in cands:
-                if budget <= 0 or psizes[pid] <= hi_lim:
+            budget = int(pweights[pid] - target)
+            for _gain, _nsz, u, dst, wu in cands:
+                if budget <= 0 or pweights[pid] <= hi_lim:
                     break
-                if psizes[dst] >= int(1.15 * target):
+                if pweights[dst] >= int(1.12 * target):
                     continue
-                if _is_non_articulation(indptr, indices, part_id, pid, u, int(psizes[pid])):
+                if _is_non_articulation(indptr, indices, part_id, pid, u, int(pcounts[pid])):
                     part_id[u] = dst
-                    psizes[pid] -= 1
-                    psizes[dst] += 1
-                    budget -= 1
+                    pweights[pid] -= wu
+                    pweights[dst] += wu
+                    pcounts[pid] -= 1
+                    pcounts[dst] += 1
+                    budget -= wu
                     moved_any = True
         if not moved_any:
             break
     return part_id
 
 
-def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
-    """2-Core Tree-Appendage Contraction + Balanced Multilevel k-Way METIS + FM Refinement."""
+def _partition_meshed_hybrid(indptr, indices, ew, node_w, target, weighted_mode):
+    """Unified 2-Core Tree-Appendage Contraction + Contiguous Multilevel k-Way METIS + FM."""
     n = len(indptr) - 1
+    tot_w = int(node_w.sum())
+    if tot_w <= target or n <= 1:
+        return np.zeros(n, dtype=np.int32), 1
     deg = np.diff(indptr).astype(np.int32)
 
-    # 1. Iterative degree-1 peeling (2-core detection)
-    rem_deg = deg.copy()
-    peeled = np.zeros(n, dtype=np.bool_)
-    queue = np.flatnonzero(rem_deg <= 1).tolist()
-    head = 0
-    while head < len(queue):
-        u = queue[head]
-        head += 1
-        if peeled[u]:
-            continue
-        peeled[u] = True
-        for k in range(indptr[u], indptr[u + 1]):
-            v = int(indices[k])
-            if not peeled[v]:
-                rem_deg[v] -= 1
-                if rem_deg[v] == 1:
-                    queue.append(v)
-
+    # 1. Fast O(N + E) degree-1 peeling (2-core detection)
+    peeled = _peel_two_core_numba(indptr, indices)
     core_nodes = np.flatnonzero(~peeled).astype(np.int32)
     if len(core_nodes) == 0:
-        return _partition_tree_exact_numba(indptr, indices, ew, 0, target, weighted_mode)
+        return _partition_tree_exact_numba(indptr, indices, ew, node_w, 0, target, weighted_mode)
 
     core_id = np.full(n, -1, dtype=np.int32)
     core_id[core_nodes] = np.arange(len(core_nodes), dtype=np.int32)
@@ -681,6 +726,7 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
     part_id = np.full(n, -1, dtype=np.int32)
     next_part = 0
     core_members = [[int(u)] for u in core_nodes]
+    core_dist_w = [int(node_w[u]) for u in core_nodes]
     g2l = np.full(n, -1, dtype=np.int32)
 
     peeled_idx = np.flatnonzero(peeled).astype(np.int32)
@@ -691,7 +737,9 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
         n_pc, pc_lbl = connected_components(sub_p, directed=False)
         order = np.argsort(pc_lbl, kind='stable')
         offs = np.searchsorted(pc_lbl[order], np.arange(n_pc + 1))
-        lo = max(4, int(0.68 * target))
+        lo = max(4, int(0.50 * target))
+        super_cap = max(lo, int(1.15 * target))
+        tiny_append = max(4, int(0.25 * target))
         for ci in range(n_pc):
             tree_nodes = peeled_idx[order[offs[ci]:offs[ci + 1]]]
             attach = -1
@@ -707,25 +755,27 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
                     break
             if attach < 0:
                 continue
-            attach_ci = core_id[attach]
-            super_cap = max(lo, int(1.15 * target))
-            tiny_append = max(4, int(0.25 * target))
-            if len(tree_nodes) < lo:
-                if len(core_members[attach_ci]) + len(tree_nodes) <= super_cap or len(tree_nodes) < tiny_append:
+            attach_ci = int(core_id[attach])
+            tree_w = int(node_w[tree_nodes].sum())
+            if tree_w == 0:
+                core_members[attach_ci].extend(tree_nodes.tolist())
+            elif tree_w < lo:
+                if core_dist_w[attach_ci] + tree_w <= super_cap or tree_w < tiny_append:
                     core_members[attach_ci].extend(tree_nodes.tolist())
+                    core_dist_w[attach_ci] += tree_w
                 else:
                     part_id[tree_nodes] = next_part
                     next_part += 1
             else:
                 t_ip, t_ix, t_ew = _extract_subgraph_csr(indptr, indices, ew, tree_nodes, g2l)
-                t_pid, t_np = _partition_tree_exact_numba(t_ip, t_ix, t_ew, attach_local, target, weighted_mode)
+                t_nw = node_w[tree_nodes]
+                t_pid, t_np = _partition_tree_exact_numba(t_ip, t_ix, t_ew, t_nw, attach_local, target, weighted_mode)
                 root_part = int(t_pid[attach_local])
                 root_members = tree_nodes[t_pid == root_part]
-                if len(root_members) < lo and (
-                    len(core_members[attach_ci]) + len(root_members) <= super_cap
-                    or len(root_members) < tiny_append
-                ):
+                root_w = int(node_w[root_members].sum())
+                if root_w < lo and (core_dist_w[attach_ci] + root_w <= super_cap or root_w < tiny_append):
                     core_members[attach_ci].extend(root_members.tolist())
+                    core_dist_w[attach_ci] += root_w
                     for p in range(t_np):
                         if p == root_part:
                             continue
@@ -736,21 +786,23 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
                         part_id[tree_nodes[t_pid == p]] = next_part
                         next_part += 1
 
-    # 2. Partition contracted 2-core via balanced multilevel k-way METIS
-    core_w = np.array([len(m) for m in core_members], dtype=np.int64)
-    total_core_nodes = int(core_w.sum())
-    k_core = max(1, int(round(total_core_nodes / float(target))))
+    # 2. Partition contracted 2-core via contiguous multilevel k-way METIS (balancing dist weight)
+    core_w_arr = np.asarray(core_dist_w, dtype=np.int64)
+    total_core_dist = int(core_w_arr.sum())
+    k_core = max(1, int(round(total_core_dist / float(target)))) if total_core_dist > 0 else 1
     if k_core == 1 or len(core_nodes) <= 1:
         for members in core_members:
             part_id[members] = next_part
         next_part += 1
     else:
         c_ip, c_ix, c_ew = _extract_subgraph_csr(indptr, indices, ew, core_nodes, g2l)
-        opts = pymetis.Options(seed=42, contig=1, minconn=1, ufactor=80, ncuts=4, niter=20)
+        # Scale distribution weight by 100 + 1 so pure main-grid buses remain positive for METIS
+        metis_vw = 1 + 100 * core_w_arr
+        opts = pymetis.Options(seed=42, contig=1, minconn=1, ufactor=50, ncuts=12, niter=30)
         res = pymetis.part_graph(
             k_core,
             adjacency=pymetis.CSRAdjacency(c_ip, c_ix),
-            vweights=core_w,
+            vweights=metis_vw,
             eweights=c_ew if weighted_mode else None,
             options=opts,
         )
@@ -759,7 +811,7 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
             part_id[members] = next_part + int(c_part[ci])
         next_part += k_core
 
-    # 3. Guarantee strict connectivity + absorb small fragments (< 0.40 * target)
+    # 3. Guarantee strict connectivity (CC = 1) + absorb small weighted fragments (< 0.40 * target)
     rows = np.repeat(np.arange(n, dtype=np.int32), deg)
     same = part_id[rows] == part_id[indices]
     masked = csr_matrix((np.ones(int(same.sum()), dtype=np.int8), (rows[same], indices[same])), shape=(n, n))
@@ -767,38 +819,41 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
     part_id = comp_lbl.astype(np.int32)
     next_part = int(nc)
 
-    min_sz = max(4, int(0.40 * target))
-    psizes = np.bincount(part_id, minlength=next_part).astype(np.int32)
-    small_ids = sorted(np.flatnonzero(psizes < min_sz).tolist(), key=lambda x: int(psizes[x]))
+    min_w = max(4, int(0.40 * target))
+    pweights = np.bincount(part_id, weights=node_w, minlength=next_part).astype(np.int32)
+    pcounts = np.bincount(part_id, minlength=next_part).astype(np.int32)
+    small_ids = sorted(np.flatnonzero(pweights < min_w).tolist(), key=lambda x: (int(pweights[x]), int(pcounts[x])))
     for sid in small_ids:
-        if psizes[sid] == 0 or psizes[sid] >= min_sz:
+        if pcounts[sid] == 0 or pweights[sid] >= min_w:
             continue
         members = np.flatnonzero(part_id == sid)
         best_nb = -1
-        best_nb_sz = n + 1
+        best_nb_w = tot_w + 1
         best_ew = -1.0
         for u in members:
             for k in range(indptr[u], indptr[u + 1]):
                 v = int(indices[k])
                 nb = int(part_id[v])
-                if nb != sid:
-                    nsz = int(psizes[nb])
+                if nb != sid and pcounts[nb] > 0:
+                    nw = int(pweights[nb])
                     w = float(ew[k]) if weighted_mode else 1.0
-                    if nsz < best_nb_sz or (nsz == best_nb_sz and w > best_ew):
-                        best_nb_sz = nsz
+                    if nw < best_nb_w or (nw == best_nb_w and w > best_ew):
+                        best_nb_w = nw
                         best_nb = nb
                         best_ew = w
         if best_nb >= 0:
             part_id[members] = best_nb
-            psizes[best_nb] += len(members)
-            psizes[sid] = 0
+            pweights[best_nb] += pweights[sid]
+            pcounts[best_nb] += pcounts[sid]
+            pweights[sid] = 0
+            pcounts[sid] = 0
 
     uniq, inv = np.unique(part_id, return_inverse=True)
     part_id = inv.astype(np.int32)
     n_parts = len(uniq)
 
-    # 4. Connected boundary FM size-balancing pass
-    part_id = _connected_fm_balance(indptr, indices, ew, part_id, n_parts, target, weighted_mode)
+    # 4. Connected boundary FM weighted size-balancing pass
+    part_id = _connected_fm_balance(indptr, indices, ew, node_w, part_id, n_parts, target, weighted_mode)
     uniq, inv = np.unique(part_id, return_inverse=True)
     return inv.astype(np.int32), len(uniq)
 
@@ -926,19 +981,20 @@ def _auto_candidates(n_dist, max_comp, eff_workers):
     w = max(1, int(eff_workers))
     sqrt_s = max(4, int(round(math.sqrt(n_dist))))
     per_thr = max(4, math.ceil(n_dist / w))
+    # Never exceed max_comp, and when W > 1 cap upper scale at per_thr (1 zone/thread)
+    upper = min(int(max_comp), per_thr) if w > 1 else int(max_comp)
     raw = [
         sqrt_s,
         max(4, math.ceil(n_dist / (4 * w))),
         max(4, math.ceil(n_dist / (2 * w))),
-        per_thr,
-        int(max_comp),
+        upper,
     ]
     if 2 * sqrt_s < math.ceil(n_dist / (4 * w)):
         raw.append(2 * sqrt_s)
-    clamped = sorted(set(max(4, min(int(max_comp), int(x))) for x in raw))
+    clamped = sorted(set(max(4, min(upper, int(x))) for x in raw))
     cands = [clamped[0]]
     for x in clamped[1:]:
-        if x == int(max_comp):
+        if x == upper:
             if x > cands[-1] * 1.08:
                 cands.append(x)
             else:
@@ -951,12 +1007,37 @@ def _auto_candidates(n_dist, max_comp, eff_workers):
     return cands
 
 
-def _evaluate_candidate_exact(graph, g_indptr, g_indices, labels_all, interface, dof, n_groups, eff_workers):
+def _domain_atomic_labels(n_red, a, b, labels_all, n_merged):
+    """Split each projected domain into its exact connected sub-blocks for zero-fill Schur analysis."""
+    assigned = np.flatnonzero(labels_all >= 0).astype(np.int32)
+    if len(assigned) == 0:
+        return np.full(n_red, -1, dtype=np.int32), np.empty(0, dtype=np.int32), 0
+    same = (labels_all[a] >= 0) & (labels_all[a] == labels_all[b])
+    g_pos = np.full(n_red, -1, dtype=np.int32)
+    g_pos[assigned] = np.arange(len(assigned), dtype=np.int32)
+    if np.any(same):
+        la = g_pos[a[same]]
+        lb = g_pos[b[same]]
+        sub = coo_matrix((np.ones(2 * len(la), dtype=np.int8), (np.r_[la, lb], np.r_[lb, la])),
+                         shape=(len(assigned), len(assigned))).tocsr()
+    else:
+        sub = csr_matrix((len(assigned), len(assigned)), dtype=np.int8)
+    n_atom, comp_lbl = connected_components(sub, directed=False)
+    atomic_labels = np.full(n_red, -1, dtype=np.int32)
+    atomic_labels[assigned] = comp_lbl.astype(np.int32)
+    atom_to_merged = np.empty(n_atom, dtype=np.int32)
+    atom_to_merged[comp_lbl] = labels_all[assigned]
+    return atomic_labels, atom_to_merged, int(n_atom)
+
+
+def _evaluate_candidate_exact(graph, g_indptr, g_indices, atomic_labels, atom_to_merged,
+                              interface, dof, n_atomic, n_merged, eff_workers):
     """Zero-hyperparameter exact FLOP cost: LPT bottleneck local ops + exact SuperLU Schur ops."""
-    dom_ops, clique_r, clique_c = _analyze_domains_numba(
-        g_indptr, g_indices, labels_all, interface, dof, int(n_groups)
+    atom_ops, clique_r, clique_c = _analyze_domains_numba(
+        g_indptr, g_indices, atomic_labels, interface, dof, int(n_atomic)
     )
-    active_ops = dom_ops[dom_ops > 0.0]
+    merged_ops = np.bincount(atom_to_merged, weights=atom_ops, minlength=int(n_merged))
+    active_ops = merged_ops[merged_ops > 0.0]
     if len(active_ops):
         n_bins = max(1, min(int(eff_workers), len(active_ops)))
         loads = np.zeros(n_bins, dtype=np.float64)
@@ -1109,16 +1190,37 @@ def build_partitions(model, target_size=None, strategy=None, workers=None):
     component_count, labels = connected_components(low, directed=False)
     order = np.argsort(labels, kind='stable')
     offsets = np.searchsorted(labels[order], np.arange(component_count + 1))
-    components = [distribution[order[offsets[c]:offsets[c + 1]]].astype(np.int32) for c in range(component_count)]
+    dist_components = [distribution[order[offsets[c]:offsets[c + 1]]].astype(np.int32) for c in range(component_count)]
 
-    max_comp = max((len(c) for c in components), default=0)
-    base_eff_workers = select_worker_count(explicit_workers, max(component_count + len(microgrid_groups), 1), total_unknowns)
+    weighted_mode = (strategy == 'weighted')
+    if weighted_mode and len(distribution) > 0:
+        # Unified non-microgrid system graph (main >= 35 kV backbone + distribution < 35 kV feeders)
+        mg_mask = np.zeros(n_red, dtype=np.bool_)
+        for mg in microgrid_groups:
+            mg_mask[mg] = True
+        sys_nodes_all = np.flatnonzero(~mg_mask).astype(np.int32)
+        sys_sub = graph[sys_nodes_all][:, sys_nodes_all]
+        sys_comp_count, sys_labels = connected_components(sys_sub, directed=False)
+        s_ord = np.argsort(sys_labels, kind='stable')
+        s_off = np.searchsorted(sys_labels[s_ord], np.arange(sys_comp_count + 1))
+        work_components = []
+        for c in range(sys_comp_count):
+            cn = sys_nodes_all[s_ord[s_off[c]:s_off[c + 1]]]
+            if np.any(~main_mask[cn]):
+                work_components.append(cn)
+        max_comp_dist = max((int((~main_mask[c]).sum()) for c in work_components), default=0)
+    else:
+        sys_comp_count = component_count
+        work_components = dist_components
+        max_comp_dist = max((len(c) for c in dist_components), default=0)
+
+    base_eff_workers = select_worker_count(explicit_workers, max(len(distribution) + len(microgrid_groups), 1), total_unknowns)
     if target_size:
         candidates = [int(target_size)]
     elif strategy == 'legacy':
         candidates = [150]
     else:
-        candidates = _auto_candidates(len(distribution), max_comp, base_eff_workers)
+        candidates = _auto_candidates(len(distribution), max_comp_dist, base_eff_workers)
 
     min_candidate = min(candidates)
     g_indptr = graph.indptr.astype(np.int32)
@@ -1130,64 +1232,80 @@ def build_partitions(model, target_size=None, strategy=None, workers=None):
     comp_data = {}
     tree_components = 0
     meshed_components = 0
-    for ci, nodes in enumerate(components):
-        if len(nodes) > min_candidate:
+    for ci, nodes in enumerate(work_components):
+        node_w = (~main_mask[nodes]).astype(np.int32)
+        dist_w = int(node_w.sum())
+        if dist_w > min_candidate:
             c_ip, c_ix, c_ew = _extract_subgraph_csr(g_indptr, g_indices, w_data, nodes, g2l)
             n_v = len(nodes)
             n_e = len(c_ix) // 2
             is_tree = (n_e == n_v - 1)
             if is_tree:
                 tree_components += 1
-                # Root at main-interface bus (or highest-kV / highest-degree node)
+                # Root at main-grid bus (or main-adjacent highest-kV / highest-degree bus)
                 root = 0
-                best_r = (-1, -1, -1)
+                best_r = (-1, -1, -1, -1)
                 for li in range(n_v):
                     u = int(nodes[li])
+                    is_m = 1 if main_mask[u] else 0
                     adj_main = 0
-                    for k in range(g_indptr[u], g_indptr[u + 1]):
-                        if main_mask[g_indices[k]]:
-                            adj_main = 1
-                            break
-                    sc = (adj_main, int(mv_mask[u]), int(c_ip[li + 1] - c_ip[li]))
+                    if not is_m:
+                        for k in range(g_indptr[u], g_indptr[u + 1]):
+                            if main_mask[g_indices[k]]:
+                                adj_main = 1
+                                break
+                    sc = (is_m, adj_main, int(mv_mask[u]), int(c_ip[li + 1] - c_ip[li]))
                     if sc > best_r:
                         best_r = sc
                         root = li
             else:
                 meshed_components += 1
                 root = 0
-            comp_data[ci] = (c_ip, c_ix, c_ew, is_tree, root)
+            comp_data[ci] = (c_ip, c_ix, c_ew, node_w, dist_w, is_tree, root)
 
-    weighted_mode = (strategy == 'weighted')
     cache, candidates_report, best = {}, [], None
 
     for target in candidates:
         groups = []
-        for ci, nodes in enumerate(components):
-            n_v = len(nodes)
-            if n_v <= target:
-                groups.append(nodes.tolist())
+        full_zones_connected = True
+        for ci, nodes in enumerate(work_components):
+            node_w = (~main_mask[nodes]).astype(np.int32)
+            dist_w = int(node_w.sum())
+            if dist_w == 0:
                 continue
-            c_ip, c_ix, c_ew, is_tree, root = comp_data[ci]
+            if dist_w <= target:
+                d_proj = nodes[~main_mask[nodes]].tolist()
+                if d_proj:
+                    groups.append(d_proj)
+                continue
+            c_ip, c_ix, c_ew, node_w_c, _, is_tree, root = comp_data[ci]
             if strategy == 'legacy':
-                count = max(1, math.ceil(n_v / target))
+                count = max(1, math.ceil(len(nodes) / target))
                 key = (count, ci, 'legacy')
                 if key not in cache:
                     opts = pymetis.Options(seed=42, contig=1)
                     res = pymetis.part_graph(count, adjacency=pymetis.CSRAdjacency(c_ip, c_ix), options=opts)
-                    lg_csr = csr_matrix((np.ones(len(c_ix), dtype=np.int8), c_ix, c_ip), shape=(n_v, n_v))
+                    lg_csr = csr_matrix((np.ones(len(c_ix), dtype=np.int8), c_ix, c_ip), shape=(len(nodes), len(nodes)))
                     cache[key] = _split_metis_connected(lg_csr, np.asarray(res.vertex_part, dtype=np.int32), count)
                 groups.extend(nodes[members].tolist() for members in cache[key])
             else:
                 key = (target, ci, strategy)
                 if key not in cache:
                     if is_tree:
-                        pid, np_ = _partition_tree_exact_numba(c_ip, c_ix, c_ew, root, target, weighted_mode)
+                        pid, np_ = _partition_tree_exact_numba(c_ip, c_ix, c_ew, node_w_c, root, target, weighted_mode)
                     else:
-                        pid, np_ = _partition_meshed_hybrid(c_ip, c_ix, c_ew, target, weighted_mode)
+                        pid, np_ = _partition_meshed_hybrid(c_ip, c_ix, c_ew, node_w_c, target, weighted_mode)
                     p_ord = np.argsort(pid, kind='stable')
                     p_off = np.searchsorted(pid[p_ord], np.arange(np_ + 1))
-                    cache[key] = [p_ord[p_off[p]:p_off[p + 1]] for p in range(np_)]
-                groups.extend(nodes[members].tolist() for members in cache[key])
+                    # Project each strictly connected full-grid supply zone onto distribution buses
+                    projected = []
+                    for p in range(np_):
+                        zone_local = p_ord[p_off[p]:p_off[p + 1]]
+                        zone_dist = nodes[zone_local[node_w_c[zone_local] > 0]]
+                        if len(zone_dist):
+                            projected.append(zone_dist)
+                    cache[key] = projected
+                groups.extend(members.tolist() for members in cache[key])
 
         dist_group_count = len(groups)
         # Protected physical microgrid subsystems
@@ -1201,14 +1319,19 @@ def build_partitions(model, target_size=None, strategy=None, workers=None):
         interface[b[cut]] = True
         interface_unknowns = int(dof[interface].sum())
         eff_workers = select_worker_count(explicit_workers, len(groups), total_unknowns)
+        atomic_labels, atom_to_merged, n_atom = _domain_atomic_labels(n_red, a, b, labels_all, len(groups))
         local_ops, coord_ops, _, lu_nnz, lu_flops, sched_imb = _evaluate_candidate_exact(
-            graph, g_indptr, g_indices, labels_all, interface, dof, len(groups), eff_workers
+            graph, g_indptr, g_indices, atomic_labels, atom_to_merged,
+            interface, dof, n_atom, len(groups), eff_workers
         )
         score = local_ops + coord_ops
         dist_sz_arr = np.array([len(g) for g in groups[:dist_group_count]], dtype=np.float64)
         size_cv = float(dist_sz_arr.std() / max(dist_sz_arr.mean(), 1.0)) if len(dist_sz_arr) else 0.0
-        row = {'target_size': target, 'partition_count': len(groups), 'interface_unknowns': interface_unknowns,
+        row = {'target_size': target, 'partition_count': len(groups),
+               'distribution_partition_count': dist_group_count,
+               'interface_unknowns': interface_unknowns,
                'effective_workers': eff_workers,
+               'min_dist_size': int(dist_sz_arr.min()) if len(dist_sz_arr) else 0,
                'max_dist_size': int(dist_sz_arr.max()) if len(dist_sz_arr) else 0,
                'estimated_schedule_imbalance': round(sched_imb, 4),
                'local_ops_max': round(local_ops, 1),
@@ -1261,6 +1384,7 @@ def build_partitions(model, target_size=None, strategy=None, workers=None):
     model['partitioning'] = {
         'strategy': strategy, 'algorithm': parts[0]['graph_algorithm'] if parts else 'no distribution domains',
         'distribution_components': int(component_count),
+        'system_components': int(sys_comp_count),
         'tree_components': int(tree_components), 'meshed_components': int(meshed_components),
         'partition_count': len(parts),
         'distribution_partition_count': len(parts) - len(microgrid_groups),
@@ -1276,9 +1400,9 @@ def build_partitions(model, target_size=None, strategy=None, workers=None):
         'candidates': candidates_report, 'elapsed_ms': (time.perf_counter() - started) * 1000,
         'selection': 'parameter-free exact critical-path FLOP model (LPT Tinney-2 local ops + exact SuperLU Schur fill-in ops)',
         'edge_weight': 'sqrt(series admittance / network median), clipped, parallel branches summed',
-        'vertex_weight': 'exact block-Gaussian elimination ops (tree zero-fill + planar nested-dissection cycle fill)',
+        'vertex_weight': 'main=0 / distribution=1 for unified full-grid balancing; exact block-Gaussian elimination ops for candidate selection',
         'structure_cache_hit': False,
-        'policy': 'connected electrical domains; hub-safe exact tree peeling + 2-core multilevel k-way + FM balance; original electrical parameters unchanged',
+        'policy': 'unified full-grid BTC-MEP-FM (CC=1 supply corridors) projected onto distribution domains; main >=35 kV in coordinator; microgrids independent; original electrical parameters unchanged',
     }
     with _partition_cache_lock:
         _partition_cache[cache_key] = (_clone_parts(parts), _clone_info(model['partitioning']))

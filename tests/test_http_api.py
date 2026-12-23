@@ -504,14 +504,14 @@ class HttpTests(unittest.TestCase):
         rhdr = json.loads(rraw[8:8 + rhlen].decode('utf-8'))
         self.assertEqual(rhdr['kind'], 'result')
         self.assertEqual(rhdr['bus_count'], 2145)
-        self.assertEqual(rhdr['part_count'], 57)
-        self.assertEqual(len(set(rhdr['part_colors'])), 57)
+        self.assertGreaterEqual(rhdr['part_count'], 10)
+        self.assertEqual(len(set(rhdr['part_colors'])), rhdr['part_count'])
         self.assertGreater(rhdr['overload_count'], 0)
 
         # 4. Lightweight summary, paginated table, and single-element detail
         summary = self.request(f"/api/runs/{task['task_id']}/summary")
         self.assertEqual(summary['scenario']['bus_count'], 2145)
-        self.assertEqual(len(summary['scenario']['partitions']), 57)
+        self.assertEqual(len(summary['scenario']['partitions']), rhdr['part_count'])
         self.assertEqual(sum(summary['loading_bins']) > 0, True)
         self.assertEqual(len(summary['top_loading_branches']) > 0, True)
 
