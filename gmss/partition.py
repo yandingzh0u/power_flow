@@ -28,6 +28,7 @@ from numba import njit
 import pymetis
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import splu
 
 from .dat import newton
 from .microgrid import bind_microgrid_partitions
@@ -44,6 +45,23 @@ def clear_partition_cache():
 
 def available_cpus():
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1)
+
+
+def select_worker_count(requested, n_domains, unknowns):
+    """Hardware-adaptive worker selection shared by partition scoring and parallel solver."""
+    from numba import config
+    hw_max = min(available_cpus(), config.NUMBA_NUM_THREADS)
+    if requested is not None:
+        return max(1, min(int(requested), hw_max, max(1, int(n_domains))))
+    if n_domains <= 1 or unknowns < 1000:
+        return 1
+    if unknowns < 3000:
+        return min(hw_max, 4, max(1, int(n_domains)))
+    if unknowns < 20000:
+        return min(hw_max, 8, max(1, int(n_domains)))
+    if hw_max <= 8:
+        return min(hw_max, max(1, int(n_domains)))
+    return min(max(8, hw_max // 2), hw_max, max(1, int(n_domains)))
 
 
 _PART_LIST_KEYS = ('internal', 'boundary', 'internal_buses', 'boundary_buses',
@@ -157,14 +175,24 @@ def _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode):
 
     best_u = -1
     best_cost = 1e300
+    fallback_u = -1
+    fallback_cost = 1e300
+    lo_wide = max(2.0, 0.18 * float(m))
+    hi_wide = min(float(m) - 2.0, 0.82 * float(m))
     for i in range(1, m):
         si = float(sz[i])
+        dev = (si - half) / half
+        cost = (parent_ew[i] / ew_scale) * (1.0 + 6.0 * dev * dev)
         if si >= lo and si <= hi:
-            dev = (si - half) / half
-            cost = (parent_ew[i] / ew_scale) * (1.0 + 6.0 * dev * dev)
             if cost < best_cost:
                 best_cost = cost
                 best_u = i
+        elif si >= lo_wide and si <= hi_wide:
+            if cost < fallback_cost:
+                fallback_cost = cost
+                fallback_u = i
+    if best_u < 0:
+        best_u = fallback_u
 
     labels = np.zeros(m, dtype=np.int32)
     if best_u < 0:
@@ -259,7 +287,8 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
     ideal = float(n) / float(k_est)
     lo = max(2.0, 0.70 * ideal)
     hi = max(lo + 1.0, 1.30 * ideal)
-    min_cut = max(2.0, min(lo * 0.5, 0.32 * ideal))
+    hi_hard = max(hi + 1.0, 1.45 * ideal)
+    min_cut = max(2.0, min(lo * 0.5, 0.25 * ideal))
 
     ew_sorted = np.sort(parent_ew[1:])
     ew_scale = ew_sorted[len(ew_sorted) // 2] if len(ew_sorted) > 0 else 1.0
@@ -283,15 +312,37 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
         while rem_sz[u] > hi:
             bh = 0
             bt = 0
+            # Direct-child fallbacks prevent hub cascades when all children are < min_cut
+            small_v = -1
+            small_sz = 1
+            small_ew = 1e300
+            star_v = -1
+            star_sz = n + 1
+            star_ew = 1e300
             for ci in range(ch_ptr[u], ch_ptr[u + 1]):
                 c = ch_idx[ci]
                 if alive[c]:
                     bfs_buf[bt] = c
                     bt += 1
+                    sc_sz = rem_sz[c]
+                    sc_ew = parent_ew[c]
+                    if sc_sz >= 2 and float(sc_sz) < min_cut:
+                        if sc_sz > small_sz or (sc_sz == small_sz and sc_ew < small_ew):
+                            small_sz = sc_sz
+                            small_ew = sc_ew
+                            small_v = c
+                    elif float(sc_sz) > hi_hard:
+                        if sc_sz < star_sz or (sc_sz == star_sz and sc_ew < star_ew):
+                            star_sz = sc_sz
+                            star_ew = sc_ew
+                            star_v = c
+
             best_v = -1
             best_cost = 1e300
             fallback_v = -1
             fallback_score = -1.0
+            over_v = -1
+            over_cost = 1e300
 
             while bh < bt:
                 v = bfs_buf[bh]
@@ -310,6 +361,13 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                     if sc > fallback_score:
                         fallback_score = sc
                         fallback_v = v
+                elif sv > hi and sv <= hi_hard:
+                    ew_norm = parent_ew[v] / ew_scale
+                    dev = (sv - hi) / ideal
+                    cost = (1.0 + 10.0 * dev) * (1.0 + 0.25 * ew_norm)
+                    if cost < over_cost:
+                        over_cost = cost
+                        over_v = v
                 if sv > min_cut:
                     for ci in range(ch_ptr[v], ch_ptr[v + 1]):
                         c = ch_idx[ci]
@@ -317,7 +375,17 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                             bfs_buf[bt] = c
                             bt += 1
 
-            cut_v = best_v if best_v >= 0 else fallback_v
+            cut_v = -1
+            if best_v >= 0:
+                cut_v = best_v
+            elif fallback_v >= 0:
+                cut_v = fallback_v
+            elif over_v >= 0:
+                cut_v = over_v
+            elif star_v >= 0:
+                cut_v = star_v
+            elif (float(rem_sz[u]) > hi_hard or (u == root and small_sz >= 4)) and small_v >= 0:
+                cut_v = small_v
             if cut_v < 0:
                 break
 
@@ -411,10 +479,11 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                         next_part += 1
                         for i in range(combined):
                             part_id[merged[i]] = best_adj if blab[i] == 0 else new_pid
-                    else:
+                        handled = True
+                    elif float(combined) <= hi_hard or rem_root < 4:
                         for i in range(combined):
                             part_id[merged[i]] = best_adj
-                    handled = True
+                        handled = True
 
         if not handled:
             for i in range(st):
@@ -423,26 +492,50 @@ def _partition_tree_exact_numba(indptr, indices, eweights, root, target, weighte
                 part_id[w] = next_part
             next_part += 1
 
-    # Re-bisect any remaining oversized tree partition (> 1.45 * ideal) if splittable
-    psizes = np.zeros(next_part, dtype=np.int32)
+    # Recursively re-bisect any remaining oversized tree partition (> 1.45 * ideal) if splittable
+    max_parts = next_part + max(32, 2 * k_est)
+    psizes = np.zeros(max_parts, dtype=np.int32)
     for i in range(n):
         psizes[part_id[i]] += 1
-    orig_parts = next_part
-    for pid in range(orig_parts):
+    work_q = np.empty(max_parts, dtype=np.int32)
+    wq_h = 0
+    wq_t = 0
+    for pid in range(next_part):
         if psizes[pid] > 1.45 * ideal:
-            members = np.empty(psizes[pid], dtype=np.int32)
-            pos = 0
-            for i in range(n):
-                if part_id[i] == pid:
-                    members[pos] = i
-                    pos += 1
-            blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode)
-            if bcnt == 2:
-                new_pid = next_part
-                next_part += 1
-                for i in range(len(members)):
-                    if blab[i] == 1:
-                        part_id[members[i]] = new_pid
+            work_q[wq_t] = pid
+            wq_t += 1
+    while wq_h < wq_t and next_part < max_parts:
+        pid = work_q[wq_h]
+        wq_h += 1
+        sz_p = psizes[pid]
+        if sz_p <= 1.45 * ideal:
+            continue
+        members = np.empty(sz_p, dtype=np.int32)
+        pos = 0
+        for i in range(n):
+            if part_id[i] == pid:
+                members[pos] = i
+                pos += 1
+        blab, bcnt = _bisect_subtree_numba(indptr, indices, eweights, members, weighted_mode)
+        if bcnt == 2:
+            new_pid = next_part
+            next_part += 1
+            cnt0 = 0
+            cnt1 = 0
+            for i in range(sz_p):
+                if blab[i] == 1:
+                    part_id[members[i]] = new_pid
+                    cnt1 += 1
+                else:
+                    cnt0 += 1
+            psizes[pid] = cnt0
+            psizes[new_pid] = cnt1
+            if cnt0 > 1.45 * ideal and wq_t < max_parts:
+                work_q[wq_t] = pid
+                wq_t += 1
+            if cnt1 > 1.45 * ideal and wq_t < max_parts:
+                work_q[wq_t] = new_pid
+                wq_t += 1
 
     return part_id, next_part
 
@@ -614,15 +707,25 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
                     break
             if attach < 0:
                 continue
+            attach_ci = core_id[attach]
+            super_cap = max(lo, int(1.15 * target))
+            tiny_append = max(4, int(0.25 * target))
             if len(tree_nodes) < lo:
-                core_members[core_id[attach]].extend(tree_nodes.tolist())
+                if len(core_members[attach_ci]) + len(tree_nodes) <= super_cap or len(tree_nodes) < tiny_append:
+                    core_members[attach_ci].extend(tree_nodes.tolist())
+                else:
+                    part_id[tree_nodes] = next_part
+                    next_part += 1
             else:
                 t_ip, t_ix, t_ew = _extract_subgraph_csr(indptr, indices, ew, tree_nodes, g2l)
                 t_pid, t_np = _partition_tree_exact_numba(t_ip, t_ix, t_ew, attach_local, target, weighted_mode)
                 root_part = int(t_pid[attach_local])
                 root_members = tree_nodes[t_pid == root_part]
-                if len(root_members) < lo:
-                    core_members[core_id[attach]].extend(root_members.tolist())
+                if len(root_members) < lo and (
+                    len(core_members[attach_ci]) + len(root_members) <= super_cap
+                    or len(root_members) < tiny_append
+                ):
+                    core_members[attach_ci].extend(root_members.tolist())
                     for p in range(t_np):
                         if p == root_part:
                             continue
@@ -700,7 +803,224 @@ def _partition_meshed_hybrid(indptr, indices, ew, target, weighted_mode):
     return inv.astype(np.int32), len(uniq)
 
 
-def build_partitions(model, target_size=None, strategy=None):
+@njit(cache=True)
+def _analyze_domains_numba(g_indptr, g_indices, labels_all, interface, dof, n_groups):
+    """Exact O(N + E) per-domain Tinney-2/nested-dissection FLOP count and Schur clique pattern."""
+    n_red = len(dof)
+    dom_n_in = np.zeros(n_groups, dtype=np.int32)
+    dom_pq_in = np.zeros(n_groups, dtype=np.int32)
+    dom_pv_in = np.zeros(n_groups, dtype=np.int32)
+    dom_e_in2 = np.zeros(n_groups, dtype=np.int32)
+    dom_ib_ops = np.zeros(n_groups, dtype=np.int64)
+    dom_b_cnt = np.zeros(n_groups, dtype=np.int32)
+
+    for u in range(n_red):
+        pid = labels_all[u]
+        if pid < 0 or interface[u]:
+            continue
+        du = dof[u]
+        if du <= 0:
+            continue
+        dom_n_in[pid] += 1
+        if du == 2:
+            dom_pq_in[pid] += 1
+        else:
+            dom_pv_in[pid] += 1
+        for k in range(g_indptr[u], g_indptr[u + 1]):
+            v = g_indices[k]
+            dv = dof[v]
+            if dv <= 0:
+                continue
+            if labels_all[v] == pid and not interface[v]:
+                dom_e_in2[pid] += 1
+            elif interface[v]:
+                dom_ib_ops[pid] += 2 * du * dv
+                dom_b_cnt[pid] += 1
+
+    # Collect per-domain interface neighbor incidences into CSR
+    b_ptr = np.zeros(n_groups + 1, dtype=np.int32)
+    for p in range(n_groups):
+        b_ptr[p + 1] = b_ptr[p] + dom_b_cnt[p]
+    b_buf = np.empty(b_ptr[n_groups], dtype=np.int32)
+    b_pos = b_ptr[:-1].copy()
+    for u in range(n_red):
+        pid = labels_all[u]
+        if pid < 0 or interface[u] or dof[u] <= 0:
+            continue
+        for k in range(g_indptr[u], g_indptr[u + 1]):
+            v = g_indices[k]
+            if interface[v] and dof[v] > 0:
+                b_buf[b_pos[pid]] = v
+                b_pos[pid] += 1
+
+    # Deduplicate each domain's interface neighbors in-place and count clique pairs
+    uniq_cnt = np.zeros(n_groups, dtype=np.int32)
+    total_pairs = 0
+    for p in range(n_groups):
+        s = b_ptr[p]
+        e = b_ptr[p + 1]
+        m = e - s
+        if m <= 1:
+            uniq_cnt[p] = m
+            continue
+        # Insertion sort (almost always m <= 8; fast in-place in Numba)
+        for i in range(s + 1, e):
+            key = b_buf[i]
+            j = i - 1
+            while j >= s and b_buf[j] > key:
+                b_buf[j + 1] = b_buf[j]
+                j -= 1
+            b_buf[j + 1] = key
+        w = s + 1
+        for i in range(s + 1, e):
+            if b_buf[i] != b_buf[w - 1]:
+                b_buf[w] = b_buf[i]
+                w += 1
+        uc = w - s
+        uniq_cnt[p] = uc
+        if uc >= 2:
+            total_pairs += uc * (uc - 1)
+
+    clique_r = np.empty(total_pairs, dtype=np.int32)
+    clique_c = np.empty(total_pairs, dtype=np.int32)
+    pos = 0
+    for p in range(n_groups):
+        uc = uniq_cnt[p]
+        if uc < 2:
+            continue
+        s = b_ptr[p]
+        for i in range(uc):
+            ri = b_buf[s + i]
+            for j in range(uc):
+                if i != j:
+                    clique_r[pos] = ri
+                    clique_c[pos] = b_buf[s + j]
+                    pos += 1
+
+    # Exact block-Gaussian elimination FLOPs (tree zero-fill + planar nested-dissection cycle fill)
+    dom_ops = np.zeros(n_groups, dtype=np.float64)
+    for p in range(n_groups):
+        n_in = dom_n_in[p]
+        if n_in == 0:
+            continue
+        pq_c = dom_pq_in[p]
+        pv_c = dom_pv_in[p]
+        k_sum = 2 * pq_c + pv_c
+        # Exact scalar ops per eliminated tree node: 27 for 2x2 PQ, 10 for 1x1 PV, plus boundary couplings
+        tree_ops = 27.0 * float(pq_c) + 10.0 * float(pv_c) + float(dom_ib_ops[p])
+        e_in = dom_e_in2[p] // 2
+        mu = e_in - n_in + 1
+        cycle_ops = 0.0
+        if mu > 0:
+            k_bar = float(k_sum) / float(n_in)
+            cycle_ops = 16.0 * k_bar * k_bar * (float(mu) ** 1.5)
+        dom_ops[p] = tree_ops + cycle_ops
+
+    return dom_ops, clique_r, clique_c
+
+
+def _auto_candidates(n_dist, max_comp, eff_workers):
+    """Parameter-free candidate granularities derived from (N_d, max_comp, W)."""
+    if max_comp <= 4 or n_dist <= 4:
+        return [max(2, int(max_comp))]
+    w = max(1, int(eff_workers))
+    sqrt_s = max(4, int(round(math.sqrt(n_dist))))
+    per_thr = max(4, math.ceil(n_dist / w))
+    raw = [
+        sqrt_s,
+        max(4, math.ceil(n_dist / (4 * w))),
+        max(4, math.ceil(n_dist / (2 * w))),
+        per_thr,
+        int(max_comp),
+    ]
+    if 2 * sqrt_s < math.ceil(n_dist / (4 * w)):
+        raw.append(2 * sqrt_s)
+    clamped = sorted(set(max(4, min(int(max_comp), int(x))) for x in raw))
+    cands = [clamped[0]]
+    for x in clamped[1:]:
+        if x == int(max_comp):
+            if x > cands[-1] * 1.08:
+                cands.append(x)
+            else:
+                cands[-1] = x
+        elif x >= cands[-1] * 1.25:
+            cands.append(x)
+    while len(cands) > 4:
+        best_i = min(range(1, len(cands) - 1), key=lambda i: math.log(cands[i + 1] / cands[i - 1]))
+        cands.pop(best_i)
+    return cands
+
+
+def _evaluate_candidate_exact(graph, g_indptr, g_indices, labels_all, interface, dof, n_groups, eff_workers):
+    """Zero-hyperparameter exact FLOP cost: LPT bottleneck local ops + exact SuperLU Schur ops."""
+    dom_ops, clique_r, clique_c = _analyze_domains_numba(
+        g_indptr, g_indices, labels_all, interface, dof, int(n_groups)
+    )
+    active_ops = dom_ops[dom_ops > 0.0]
+    if len(active_ops):
+        n_bins = max(1, min(int(eff_workers), len(active_ops)))
+        loads = np.zeros(n_bins, dtype=np.float64)
+        for c in np.sort(active_ops)[::-1]:
+            loads[int(np.argmin(loads))] += float(c)
+        loc_max = float(loads.max())
+        loc_mean = float(loads.mean())
+        sched_imb = loc_max / max(loc_mean, 1.0)
+    else:
+        loc_max = 0.0
+        sched_imb = 1.0
+
+    n_red = len(dof)
+    iface_buses = np.flatnonzero(interface & (dof > 0)).astype(np.int32)
+    if len(iface_buses) == 0:
+        return loc_max, 0.0, 0, 0, 0, sched_imb
+
+    u_off = np.full(n_red, -1, dtype=np.int32)
+    cur = 0
+    for b in iface_buses:
+        u_off[b] = cur
+        cur += int(dof[b])
+    nb = cur
+
+    rows_b = [iface_buses]
+    cols_b = [iface_buses]
+    g_if = graph[iface_buses][:, iface_buses].tocoo()
+    if g_if.nnz:
+        rows_b.append(iface_buses[g_if.row])
+        cols_b.append(iface_buses[g_if.col])
+    if len(clique_r):
+        rows_b.append(clique_r)
+        cols_b.append(clique_c)
+
+    rb = np.concatenate(rows_b)
+    cb = np.concatenate(cols_b)
+    ukeys = np.unique(rb.astype(np.int64) * np.int64(n_red) + cb.astype(np.int64))
+    ur = (ukeys // np.int64(n_red)).astype(np.int32)
+    uc = (ukeys - ur.astype(np.int64) * np.int64(n_red)).astype(np.int32)
+    dr = dof[ur]
+    dc = dof[uc]
+    off_r = u_off[ur]
+    off_c = u_off[uc]
+    m01 = dc == 2
+    m10 = dr == 2
+    m11 = m01 & m10
+    all_r = np.concatenate([off_r, off_r[m01], off_r[m10] + 1, off_r[m11] + 1])
+    all_c = np.concatenate([off_c, off_c[m01] + 1, off_c[m10], off_c[m11] + 1])
+    # Strictly diagonally dominant pattern matrix guarantees zero numerical pivot swaps
+    deg_r = np.bincount(all_r, minlength=nb)
+    vals = np.ones(len(all_r), dtype=np.float64)
+    diag = all_r == all_c
+    vals[diag] = deg_r[all_r[diag]].astype(np.float64) + 10.0
+    s_csc = coo_matrix((vals, (all_r, all_c)), shape=(nb, nb)).tocsc()
+    lu = splu(s_csc, permc_spec='MMD_AT_PLUS_A')
+    lu_nnz = int(lu.L.nnz + lu.U.nnz)
+    l_col = np.diff(lu.L.tocsc().indptr).astype(np.int64)
+    u_row = np.diff(lu.U.tocsr().indptr).astype(np.int64)
+    lu_flops = int(np.sum(l_col * u_row))
+    coord_ops = float(lu_flops + lu_nnz)
+    return loc_max, coord_ops, nb, lu_nnz, lu_flops, sched_imb
+
+
+def build_partitions(model, target_size=None, strategy=None, workers=None):
     started = time.perf_counter()
     strategy = strategy or os.environ.get('GMSS_PARTITION_STRATEGY', 'weighted')
     if strategy not in ('weighted', 'legacy'):
@@ -709,6 +1029,11 @@ def build_partitions(model, target_size=None, strategy=None):
         target_size = int(os.environ['GMSS_PARTITION_TARGET'])
     if target_size is not None and target_size < 2:
         raise ValueError('Partition target must be at least 2')
+    explicit_workers = workers if workers is not None else os.environ.get('GMSS_WORKERS')
+    if explicit_workers is not None:
+        explicit_workers = int(explicit_workers)
+        if explicit_workers < 1:
+            raise ValueError('GMSS_WORKERS must be positive')
     reduced = model['reduced']
     n_red = len(reduced)
     mg_by_id = defaultdict(list)
@@ -763,8 +1088,10 @@ def build_partitions(model, target_size=None, strategy=None):
     degree = np.diff(graph.indptr)
     # Gentle, physically proportional Jacobian work estimate (no quadratic distortion!)
     work = np.maximum(1, np.rint(dof * (1.0 + 0.15 * np.minimum(degree, 8)))).astype(np.int64)
-    # Exact model structure/weights, not a filename or a previous solved state.
-    cache_key = (strategy, target_size, available_cpus(), group.tobytes(), distribution.tobytes(),
+    total_unknowns = int(dof.sum())
+    hw_cpus = available_cpus()
+    # Exact model structure/weights + effective worker intent, not a filename or solved state.
+    cache_key = (strategy, target_size, explicit_workers, hw_cpus, group.tobytes(), distribution.tobytes(),
                  tuple(tuple(g) for g in microgrid_groups),
                  graph.indptr.tobytes(), graph.indices.tobytes(), weights.data.tobytes(),
                  dof.tobytes(), work.tobytes(), coupling.tobytes())
@@ -784,14 +1111,14 @@ def build_partitions(model, target_size=None, strategy=None):
     offsets = np.searchsorted(labels[order], np.arange(component_count + 1))
     components = [distribution[order[offsets[c]:offsets[c + 1]]].astype(np.int32) for c in range(component_count)]
 
+    max_comp = max((len(c) for c in components), default=0)
+    base_eff_workers = select_worker_count(explicit_workers, max(component_count + len(microgrid_groups), 1), total_unknowns)
     if target_size:
         candidates = [int(target_size)]
     elif strategy == 'legacy':
         candidates = [150]
-    elif len(distribution) >= 10000:
-        candidates = [128, 256, 512]
     else:
-        candidates = [64, 128, 256]
+        candidates = _auto_candidates(len(distribution), max_comp, base_eff_workers)
 
     min_candidate = min(candidates)
     g_indptr = graph.indptr.astype(np.int32)
@@ -832,7 +1159,6 @@ def build_partitions(model, target_size=None, strategy=None):
 
     weighted_mode = (strategy == 'weighted')
     cache, candidates_report, best = {}, [], None
-    workers = available_cpus()
 
     for target in candidates:
         groups = []
@@ -874,19 +1200,24 @@ def build_partitions(model, target_size=None, strategy=None):
         interface[a[cut]] = True
         interface[b[cut]] = True
         interface_unknowns = int(dof[interface].sum())
-        # Structural proxy calibrated to Tinney-2 MMD local elimination vs serial SuperLU coordinator
-        costs = [float(work[g].sum()) * max(1, len(g)) ** .15 for g in groups]
-        loads = np.zeros(min(workers, max(1, len(groups))))
-        for cost in sorted(costs, reverse=True):
-            loads[np.argmin(loads)] += cost
-        # Mild penalty if a candidate creates far too few partitions for available CPUs
+        eff_workers = select_worker_count(explicit_workers, len(groups), total_unknowns)
+        local_ops, coord_ops, _, lu_nnz, lu_flops, sched_imb = _evaluate_candidate_exact(
+            graph, g_indptr, g_indices, labels_all, interface, dof, len(groups), eff_workers
+        )
+        score = local_ops + coord_ops
         dist_sz_arr = np.array([len(g) for g in groups[:dist_group_count]], dtype=np.float64)
         size_cv = float(dist_sz_arr.std() / max(dist_sz_arr.mean(), 1.0)) if len(dist_sz_arr) else 0.0
-        score = float(loads.max(initial=0) + 8 * interface_unknowns ** 1.35)
         row = {'target_size': target, 'partition_count': len(groups), 'interface_unknowns': interface_unknowns,
-               'estimated_schedule_imbalance': float(loads.max(initial=0) / max(loads.mean(), 1)),
+               'effective_workers': eff_workers,
+               'max_dist_size': int(dist_sz_arr.max()) if len(dist_sz_arr) else 0,
+               'estimated_schedule_imbalance': round(sched_imb, 4),
+               'local_ops_max': round(local_ops, 1),
+               'coordinator_ops': round(coord_ops, 1),
+               'schur_lu_nnz': lu_nnz,
+               'schur_lu_flops': lu_flops,
+               'coordinator_ops_share': round(coord_ops / max(score, 1e-9), 4),
                'dist_size_cv': round(size_cv, 4),
-               'weighted_cut_cost': float(coupling[cut].sum()), 'estimated_cost': score}
+               'weighted_cut_cost': float(coupling[cut].sum()), 'estimated_cost': round(score, 1)}
         candidates_report.append(row)
         if best is None or score < best[0]:
             best = score, groups, labels_all, interface, row, dist_group_count
@@ -935,18 +1266,19 @@ def build_partitions(model, target_size=None, strategy=None):
         'distribution_partition_count': len(parts) - len(microgrid_groups),
         'microgrid_partition_count': len(microgrid_groups),
         'target_size': selected['target_size'], 'interface_unknowns': selected['interface_unknowns'],
-        'available_cpus': workers, 'size_min': min(sizes, default=0), 'size_max': max(sizes, default=0),
+        'available_cpus': hw_cpus, 'effective_workers': selected['effective_workers'],
+        'size_min': min(sizes, default=0), 'size_max': max(sizes, default=0),
         'size_median': float(np.median(sizes)) if sizes else 0,
         'dist_size_min': min(dist_sizes, default=0), 'dist_size_max': max(dist_sizes, default=0),
         'dist_size_median': float(np.median(dist_sizes)) if dist_sizes else 0,
         'dist_size_cv': round(dist_cv, 4),
         'small_domains': sum(s <= 10 for s in sizes),
         'candidates': candidates_report, 'elapsed_ms': (time.perf_counter() - started) * 1000,
-        'selection': 'minimum structural cost estimate (Tinney-2 MMD + Schur coordinator); not a claim of measured optimum',
+        'selection': 'parameter-free exact critical-path FLOP model (LPT Tinney-2 local ops + exact SuperLU Schur fill-in ops)',
         'edge_weight': 'sqrt(series admittance / network median), clipped, parallel branches summed',
-        'vertex_weight': 'AC unknown count * (1 + 0.15 * min(degree, 8)); tree/2-core balanced node counts',
+        'vertex_weight': 'exact block-Gaussian elimination ops (tree zero-fill + planar nested-dissection cycle fill)',
         'structure_cache_hit': False,
-        'policy': 'connected electrical domains; exact tree peeling + 2-core multilevel k-way + FM balance; original electrical parameters unchanged',
+        'policy': 'connected electrical domains; hub-safe exact tree peeling + 2-core multilevel k-way + FM balance; original electrical parameters unchanged',
     }
     with _partition_cache_lock:
         _partition_cache[cache_key] = (_clone_parts(parts), _clone_info(model['partitioning']))

@@ -25,7 +25,7 @@ from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu, spsolve
 
-from .partition import available_cpus
+from .partition import available_cpus, select_worker_count
 
 
 _structure_cache = OrderedDict()
@@ -252,60 +252,65 @@ def _prepare_domain_workspace(values, rhs, data, residual, gather_cells, gather_
 
 
 @njit(cache=True, parallel=True)
-def _eliminate(values, rhs, blocks, pivots, lowers, uppers, updates, failed, worker_ids, durations, schedule):
-    for task in prange(len(schedule)):
-        part = schedule[task]
-        worker_ids[part] = get_thread_id()
-        started = _wall_time()
-        for k in range(blocks[part], blocks[part + 1]):
-            diagonal = pivots[k, 0]
-            row = pivots[k, 1]
-            ls = pivots[k, 2]
-            le = pivots[k, 3]
-            us = pivots[k, 4]
-            ue = pivots[k, 5]
-            target = pivots[k, 6]
-            d = values[diagonal]
-            if not np.isfinite(d) or abs(d) < 1e-12:
-                failed[part] = 1
-                break
-            inv_d = 1.0 / d
-            rhs_row = rhs[row]
-            bad = False
-            for l in range(ls, le):
-                cell = lowers[l, 0]
-                other = lowers[l, 1]
-                factor = values[cell] * inv_d
-                # Relative multiplier growth guard: routes near-cancelled pivots
-                # (e.g., negative-X star points or high-R compensation) to pivoted LU.
-                if not np.isfinite(factor) or abs(factor) > 1e6:
-                    bad = True
+def _eliminate(values, rhs, blocks, pivots, lowers, uppers, updates, failed, worker_ids, durations, schedule, worker_offsets):
+    n_workers = len(worker_offsets) - 1
+    for wid in prange(n_workers):
+        tid = get_thread_id()
+        for task in range(worker_offsets[wid], worker_offsets[wid + 1]):
+            part = schedule[task]
+            worker_ids[part] = tid
+            started = _wall_time()
+            for k in range(blocks[part], blocks[part + 1]):
+                diagonal = pivots[k, 0]
+                row = pivots[k, 1]
+                ls = pivots[k, 2]
+                le = pivots[k, 3]
+                us = pivots[k, 4]
+                ue = pivots[k, 5]
+                target = pivots[k, 6]
+                d = values[diagonal]
+                if not np.isfinite(d) or abs(d) < 1e-12:
+                    failed[part] = 1
                     break
-                rhs[other] -= factor * rhs_row
-                for u in range(us, ue):
-                    values[updates[target]] -= factor * values[uppers[u, 0]]
-                    target += 1
-            if bad:
-                failed[part] = 1
-                break
-        durations[part] = (_wall_time() - started) * 1000.0
+                inv_d = 1.0 / d
+                rhs_row = rhs[row]
+                bad = False
+                for l in range(ls, le):
+                    cell = lowers[l, 0]
+                    other = lowers[l, 1]
+                    factor = values[cell] * inv_d
+                    # Relative multiplier growth guard: routes near-cancelled pivots
+                    # (e.g., negative-X star points or high-R compensation) to pivoted LU.
+                    if not np.isfinite(factor) or abs(factor) > 1e6:
+                        bad = True
+                        break
+                    rhs[other] -= factor * rhs_row
+                    for u in range(us, ue):
+                        values[updates[target]] -= factor * values[uppers[u, 0]]
+                        target += 1
+                if bad:
+                    failed[part] = 1
+                    break
+            durations[part] = (_wall_time() - started) * 1000.0
 
 
 @njit(cache=True, parallel=True)
-def _back_substitute(values, rhs, blocks, pivots, uppers, solution, failed, schedule):
-    for task in prange(len(schedule)):
-        part = schedule[task]
-        if failed[part]:
-            continue
-        for k in range(blocks[part + 1] - 1, blocks[part] - 1, -1):
-            diagonal = pivots[k, 0]
-            row = pivots[k, 1]
-            us = pivots[k, 4]
-            ue = pivots[k, 5]
-            value = rhs[row]
-            for u in range(us, ue):
-                value -= values[uppers[u, 0]] * solution[uppers[u, 1]]
-            solution[row] = value / values[diagonal]
+def _back_substitute(values, rhs, blocks, pivots, uppers, solution, failed, schedule, worker_offsets):
+    n_workers = len(worker_offsets) - 1
+    for wid in prange(n_workers):
+        for task in range(worker_offsets[wid], worker_offsets[wid + 1]):
+            part = schedule[task]
+            if failed[part]:
+                continue
+            for k in range(blocks[part + 1] - 1, blocks[part] - 1, -1):
+                diagonal = pivots[k, 0]
+                row = pivots[k, 1]
+                us = pivots[k, 4]
+                ue = pivots[k, 5]
+                value = rhs[row]
+                for u in range(us, ue):
+                    value -= values[uppers[u, 0]] * solution[uppers[u, 1]]
+                solution[row] = value / values[diagonal]
 
 
 @njit(cache=True)
@@ -1058,7 +1063,7 @@ class DomainPlan:
             dom_bcell_offs.append(dom_bcell_offs[-1] + len(boundary_cells))
 
             self.domain_part_ids.append(part.get('id', part_id + 1))
-            domain_costs.append(len(updates) + len(lower) + count)
+            domain_costs.append(len(updates) + len(lower) + len(upper) + 2 * count + 24)
             values_count += int(value_count); rows_count += len(local_ids)
 
         def i32(x): return np.asarray(x, dtype=np.int32)
@@ -1130,6 +1135,7 @@ class DomainPlan:
         self.lin_err_buf = np.empty(self.unknowns, dtype=np.float64)
         self.domain_costs = np.array(domain_costs, dtype=np.int64)
         self.schedule = np.arange(len(self.domain_interior_counts), dtype=np.int32)
+        self.worker_offsets = np.arange(len(self.domain_interior_counts) + 1, dtype=np.int32)
         self.setup_ms = (time.perf_counter() - started) * 1000.0
 
     @property
@@ -1140,15 +1146,23 @@ class DomainPlan:
         n_dom = len(self.domain_interior_counts)
         if n_dom == 0:
             self.schedule = np.empty(0, dtype=np.int32)
+            self.worker_offsets = np.zeros(1, dtype=np.int32)
             return
-        bins = [[] for _ in range(min(workers, max(1, n_dom)))]
-        loads = np.zeros(len(bins))
-        capacity = [n_dom // len(bins) + (i < n_dom % len(bins)) for i in range(len(bins))]
+        n_bins = max(1, min(int(workers), n_dom))
+        bins = [[] for _ in range(n_bins)]
+        loads = np.zeros(n_bins, dtype=np.float64)
+        # True unconstrained LPT bin-packing: heavy domains run solo while small stubs fill light bins
         for task in np.argsort(-self.domain_costs, kind='stable'):
-            choices = [i for i in range(len(bins)) if len(bins[i]) < capacity[i]]
-            worker = min(choices, key=lambda i: loads[i])
-            bins[worker].append(int(task)); loads[worker] += self.domain_costs[task]
-        self.schedule = np.array([task for group in bins for task in group], dtype=np.int32)
+            worker = int(np.argmin(loads))
+            bins[worker].append(int(task))
+            loads[worker] += float(self.domain_costs[task])
+        offsets = [0]
+        flat = []
+        for group in bins:
+            flat.extend(group)
+            offsets.append(len(flat))
+        self.schedule = np.asarray(flat, dtype=np.int32)
+        self.worker_offsets = np.asarray(offsets, dtype=np.int32)
 
     def jacobian_data(self, voltage, vm, current):
         vre = np.ascontiguousarray(voltage.real, dtype=np.float64)
@@ -1182,7 +1196,7 @@ class DomainPlan:
             started = time.perf_counter()
             if n_dom:
                 _eliminate(self.values, self.rhs, self.blocks, self.pivots, self.lowers, self.uppers,
-                           self.updates, failed, worker_ids, durations, self.schedule)
+                           self.updates, failed, worker_ids, durations, self.schedule, self.worker_offsets)
             # Pivoted sparse LU fallback for any domain with unstable/small scalar pivot.
             fallback = []
             for part in np.flatnonzero(failed):
@@ -1225,7 +1239,7 @@ class DomainPlan:
                 local_step[self.boundary_solution_rows] = interface_step[self.boundary_solution_cols]
             if n_dom:
                 _back_substitute(self.values, self.rhs, self.blocks, self.pivots, self.uppers,
-                                 local_step, failed, self.schedule)
+                                 local_step, failed, self.schedule, self.worker_offsets)
             for part, ids, ro, count, forcing, transfer, _, _ in fallback:
                 local_step[ro:ro + count] = forcing - transfer @ local_step[ro + count:ro + len(ids)]
             step = self.step_buf
@@ -1326,7 +1340,7 @@ def _domain_plan(buses, ybus, parts, subtypes_str=None):
             return value
         excluded = {'values', 'rhs', 'local_step', 'step_buf', 'ydata', 'yre', 'yim',
                     'jac_buf', 'schur_data', 'schur_csc', 'coord_rhs', 'lin_err_buf',
-                    'setup_ms', 'schedule'}
+                    'setup_ms', 'schedule', 'worker_offsets'}
         structure = {k: freeze(v) for k, v in vars(plan).items() if k not in excluded}
         size = sum(v.nbytes for v in seen.values()) + sum(len(v) for v in key if isinstance(v, (bytes, str)))
         cached = (structure, len(plan.values), len(plan.rhs), plan.setup_ms, size)
@@ -1356,6 +1370,7 @@ def _domain_plan(buses, ybus, parts, subtypes_str=None):
     plan.coord_rhs = np.zeros(iface_sz, dtype=np.float64)
     plan.lin_err_buf = np.empty(plan.unknowns, dtype=np.float64)
     plan.schedule = np.arange(len(plan.domain_interior_counts), dtype=np.int32)
+    plan.worker_offsets = np.arange(len(plan.domain_interior_counts) + 1, dtype=np.int32)
     plan.setup_ms = (time.perf_counter() - started) * 1000.0
     plan.structure_cache_hit = hit
     plan.structure_build_ms = build_ms
@@ -1364,21 +1379,8 @@ def _domain_plan(buses, ybus, parts, subtypes_str=None):
 
 
 def _select_dynamic_workers(requested, n_domains, unknowns):
-    """Hardware-adaptive worker selection (scales cleanly from 4-core to 24+ core CPUs)."""
-    from numba import config
-    hw_max = min(available_cpus(), config.NUMBA_NUM_THREADS)
-    if requested is not None:
-        return max(1, min(int(requested), hw_max, max(1, n_domains)))
-    if n_domains <= 1 or unknowns < 1000:
-        return 1
-    if unknowns < 10000:
-        # Small/medium grids (e.g., 2k buses): cap at 4 threads to avoid OpenMP barrier overhead
-        return min(hw_max, 4, max(1, n_domains))
-    # Large grids (e.g., 100k buses): dynamically adapt to CPU count without oversubscribing
-    # hybrid E-cores or saturating memory channels unnecessarily.
-    if hw_max <= 8:
-        return min(hw_max, max(1, n_domains))
-    return min(max(8, hw_max // 2), hw_max, max(1, n_domains))
+    """Hardware-adaptive worker selection (delegates to shared partition/solver helper)."""
+    return select_worker_count(requested, n_domains, unknowns)
 
 
 def _harmonic_voltage_init(ybus, buses, vm, pq):

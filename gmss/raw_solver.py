@@ -129,7 +129,7 @@ def _ordinary_branch_flows(ordinary, voltage, base):
 
 
 def solve(path, output=None, algorithm="nr", observer=None, include_results=False,
-          transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA):
+          transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA, workers=None):
     raw_bytes = path.read_bytes()
     digest = hashlib.sha256(raw_bytes).hexdigest()
     if algorithm not in ("nr", "damped-nr", "partitioned-nr"):
@@ -212,9 +212,9 @@ def solve(path, output=None, algorithm="nr", observer=None, include_results=Fals
         from .partition import build_partitions
         parts = model.get('parts')
         if parts is None:
-            parts = build_partitions(model)
+            parts = build_partitions(model, workers=workers)
             model['parts'] = parts
-        v_reduced, solver_details = solve_coupled(base, reduced, y_reduced, parts, progress)
+        v_reduced, solver_details = solve_coupled(base, reduced, y_reduced, parts, progress, workers=workers)
         history = solver_details['history']
     else:
         v_reduced, history = newton(base, reduced, y_reduced, observer=progress, damped=algorithm == "damped-nr")

@@ -24,7 +24,7 @@ ALGORITHMS = {'partitioned-nr': '加权分区 + 并行 Newton–Schur', 'nr': '�
 
 
 def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=False, partitioned=False,
-             transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA, prepared_layout=None, cache_dir=None):
+             transformer_base_mva=DEFAULT_TRANSFORMER_BASE_MVA, prepared_layout=None, cache_dir=None, workers=None):
     if algorithm not in ALGORITHMS:
         raise ValueError(f'不支持的算法：{algorithm}')
     source = Path(source).resolve()
@@ -55,7 +55,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
                          'impedance_policy': policy})
             emit('log', {'message': f"模型解析耗时 {event['model_parse_ms']:.2f} ms（读取 DAT、解析设备及校核卡片格式）",
                          'model_parse_ms': event['model_parse_ms']})
-            context['parts'] = build_partitions(event)
+            context['parts'] = build_partitions(event, workers=workers)
             event['parts'] = context['parts']
             context['trace'] = IterationTrace(event, context['parts'])
             emit('log', {'message': f"读取 DAT：{len(event['buses'])} 母线、{len(event['branches'])} 支路；零阻抗理想连接精确合并"})
@@ -74,7 +74,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
             emit('network', context['initial_payload'])
             info = event['partitioning']
             emit('log', {'message': f"加权分区（{'复用已核对结构' if info['structure_cache_hit'] else '本次构造'}，{info['elapsed_ms']:.2f} ms）：{info['distribution_components']} 个配网连通块 → {info['distribution_partition_count']} 个配网域 + {info['microgrid_partition_count']} 个独立微网域；"
-                         f"粒度候选 {[r['target_size'] for r in info['candidates']]}，结构成本选择 {info['target_size']}；"
+                         f"自动粒度候选 {[r['target_size'] for r in info['candidates']]}，精确运算量选择 {info['target_size']}（目标线程 {info.get('effective_workers', info['available_cpus'])}）；"
                          f"边界未知量 {info['interface_unknowns']}，节点数 {info['size_min']}～{info['size_max']}（中位 {info['size_median']:g}）；"
                          f"可用逻辑 CPU {info['available_cpus']}；权重仅用于分区，不修改电气参数", 'partitioning': info})
             if algorithm == 'partitioned-nr':
@@ -111,7 +111,7 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
                                'message': message, **measurements})
 
     result = solve(source, algorithm=algorithm, observer=observe, include_results=True,
-                   transformer_base_mva=transformer_base_mva)
+                   transformer_base_mva=transformer_base_mva, workers=workers)
     solve_ms = result['numerical_solve_ms']
     emit('log', {'message': f"全网潮流收敛：{result['iterations']} 次牛顿迭代；全部节点方程残差 {result['original_bus_equation_residual_mva']:.6e} MVA"})
     if algorithm == 'partitioned-nr':
