@@ -158,6 +158,11 @@ function cleanUiText(s) {
     .replace(/^\s*·\s*|\s*·\s*$/g, '');
 }
 
+function formatLogElapsed(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '';
+  return ms < 1000 ? ` +${ms.toFixed(1)}ms` : ` +${(ms / 1000).toFixed(3)}s`;
+}
+
 function addLog(message, kind = 'log', event = {}) {
   if (!message) return;
   const shown = cleanUiText(message);
@@ -168,7 +173,7 @@ function addLog(message, kind = 'log', event = {}) {
   row.className = `log-row event-${kind}`;
   stamp.className = 'time';
   stamp.textContent = new Date(record.timestamp).toLocaleTimeString('zh-CN', { hour12: false })
-    + (record.elapsed_ms != null ? ` +${(record.elapsed_ms / 1000).toFixed(2)}s` : '');
+    + formatLogElapsed(record.elapsed_ms);
   row.append(stamp, document.createTextNode(shown));
   pendingLogRows.push(row);
   if (logFrame === null) logFrame = requestAnimationFrame(flushLogs);
@@ -842,7 +847,7 @@ async function run() {
   activateTab('topology');
   stage('正在分区与求解…', `${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent}`);
   origin('现场求解中');
-  addLog(`提交任务：${state.dataset.label} · ${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent}`);
+  addLog(`━━ 现场求解启动：${state.dataset.label} · ${snap.label} · ${$('algorithmSelect').selectedOptions[0].textContent} ━━`, 'run-start');
   timer = setInterval(updateElapsed, 70);
 
   if (engine.g) {
@@ -872,7 +877,8 @@ async function run() {
       if (!state.running || state.task !== task.task_id) return;
       try {
         const e = JSON.parse(message.data);
-        if (e.message) addLog(e.message, e.type, e);
+        // Keep phase micro-beats on live banner/canvas only so the log stays concise (~15 milestone rows)
+        if (e.message && e.type !== 'phase') addLog(e.message, e.type, e);
         if (e.type === 'network') {
           engine.setLivePartitionCut(e.partition_count || 0);
           updateStageButtons(2);

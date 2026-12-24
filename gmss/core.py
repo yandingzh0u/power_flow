@@ -95,8 +95,12 @@ def run_case(source, algorithm='partitioned-nr', emit=None, label=None, builtin=
             context['voltage'] = voltage.copy()
             parallel = event.get('workers')
             coordination = event.get('coordination')
-            message = (f"边界协调第 {event['iteration']} 轮，{event['partition_count']} 分区 / {parallel} 个 CPU 线程，"
-                       f"{event['interface_unknowns']} 个边界未知量；全网最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA") if parallel else f"{event['stage']} 第 {event['iteration']} 步，最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA"
+            if event['iteration'] == 0:
+                message = (f"第 0 轮（平启动初态），{event['partition_count']} 域 / {parallel} 线程，"
+                           f"{event['interface_unknowns']} 边界未知量；初始最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA") if parallel else f"{event['stage']} 第 0 步（平启动初态），初始最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA"
+            else:
+                message = (f"边界协调第 {event['iteration']} 轮，{event['partition_count']} 域 / {parallel} 线程，"
+                           f"{event['interface_unknowns']} 边界未知量；全网最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA") if parallel else f"{event['stage']} 第 {event['iteration']} 步，最大不平衡 {event['max_mismatch_pu'] * event['base']:.6e} MVA"
             if coordination:
                 message += (f"；并行消元 {coordination['local_ms']:.2f} ms，协调 {coordination['coordinator_ms']:.2f} ms，"
                             f"回代 {coordination['back_substitution_ms']:.2f} ms")
